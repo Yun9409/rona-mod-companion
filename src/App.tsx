@@ -5,6 +5,7 @@ import {
   MessageSquare,
   Minimize2,
   PanelBottom,
+  PictureInPicture2,
   Settings,
   Users,
 } from 'lucide-react';
@@ -17,6 +18,12 @@ import { DialogueInputBar } from './components/DialogueInputBar.tsx';
 import { StageCanvas } from './components/StageCanvas.tsx';
 import { StageSettingsModal } from './components/StageSettingsModal.tsx';
 import { getCompanionStorage } from './services/companionStorage.ts';
+import {
+  getDesktopOverlayBridge,
+  isCompanionOverlayView,
+  type CompanionOverlayHostState,
+  type CompanionOverlaySyncedState,
+} from './services/desktopOverlayBridge.ts';
 import {
   DEFAULT_IDLE_OUTREACH_COOLDOWN_MS,
   evaluateIdleOutreachGuard,
@@ -86,6 +93,34 @@ function applyDocumentTheme(theme?: string, palette?: string): void {
 
 export const App: React.FC = () => {
   const storage = useMemo(() => getCompanionStorage(), []);
+  const overlayBridge = useMemo(() => getDesktopOverlayBridge(), []);
+  const isOverlayMode = useMemo(() => isCompanionOverlayView(), []);
+
+  // PC desktop floating overlay state
+  const [desktopOverlaySupported, setDesktopOverlaySupported] = useState(false);
+  const [desktopOverlayState, setDesktopOverlayState] = useState<CompanionOverlayHostState>({
+    open: isOverlayMode,
+    alwaysOnTop: true,
+    roaming: false,
+    roamingPaused: false,
+    clickThroughLocked: false,
+    bounds: { width: 360, height: 480 },
+  });
+  const [overlaySyncedCharName, setOverlaySyncedCharName] = useState<string | null>(null);
+  const [overlaySyncedAvatarId, setOverlaySyncedAvatarId] = useState<string | null>(null);
+  const [hostThemeSnapshot, setHostThemeSnapshot] = useState<{
+    theme: 'light' | 'dark';
+    palette: 'arona' | 'plana';
+  }>(() => ({
+    theme:
+      typeof document !== 'undefined' && document.documentElement.classList.contains('dark')
+        ? 'dark'
+        : 'light',
+    palette:
+      typeof document !== 'undefined' && document.documentElement.dataset.palette === 'plana'
+        ? 'plana'
+        : 'arona',
+  }));
 
   // Core data state
   const [settings, setSettings] = useState<CompanionStageSettings>(DEFAULT_STAGE_SETTINGS);
@@ -167,6 +202,10 @@ export const App: React.FC = () => {
       const info = await window.rona?.info?.get?.();
       if (info) {
         applyDocumentTheme(info.theme, info.palette);
+        setHostThemeSnapshot({
+          theme: info.theme === 'light' ? 'light' : 'dark',
+          palette: info.palette === 'plana' ? 'plana' : 'arona',
+        });
       }
     } catch {
       // Standalone preview mode fallback
@@ -239,22 +278,84 @@ export const App: React.FC = () => {
     }
   }, []);
 
-  // Initial load + 4-theme sync subscription
+  // Initial load + 4-theme sync subscription + PC desktop overlay handshake
   useEffect(() => {
+    if (isOverlayMode && typeof document !== 'undefined') {
+      document.documentElement.dataset.companionOverlay = 'true';
+    }
+
+    let alive = true;
     void (async () => {
       await syncThemeFromHost();
       const loadedSettings = await storage.loadSettings();
+      if (!alive) return;
       setSettings(loadedSettings);
       await Promise.all([refreshStorageData(), refreshHostCharacters(), refreshLlmStatus()]);
     })();
 
+    void overlayBridge.ping(250).then((res) => {
+      if (!alive) return;
+      setDesktopOverlaySupported(res.supported);
+      if (res.state) {
+        setDesktopOverlayState(res.state);
+        if (isOverlayMode && res.state.syncedState) {
+          const synced = res.state.syncedState;
+          if (synced.theme || synced.palette) {
+            applyDocumentTheme(synced.theme, synced.palette);
+          }
+          if (synced.characterName) setOverlaySyncedCharName(synced.characterName);
+          if (synced.avatarPackId !== undefined) setOverlaySyncedAvatarId(synced.avatarPackId);
+          if (synced.mood) setCurrentMood(synced.mood);
+          if (typeof synced.moodIntensity === 'number') setCurrentMoodIntensity(synced.moodIntensity);
+          if (synced.bubbleText) {
+            setDialogueQueue([synced.bubbleText]);
+            setQueueIndex(0);
+          }
+        }
+      }
+    });
+
+    const unsubOverlay = overlayBridge.onEvent((evt) => {
+      if (!alive) return;
+      if (evt.event === 'state-changed' && evt.data && typeof evt.data === 'object') {
+        setDesktopOverlayState(evt.data as CompanionOverlayHostState);
+      } else if (evt.event === 'synced-state' && isOverlayMode && evt.data && typeof evt.data === 'object') {
+        const synced = evt.data as CompanionOverlaySyncedState;
+        if (synced.theme || synced.palette) {
+          applyDocumentTheme(synced.theme, synced.palette);
+          setHostThemeSnapshot((prev) => ({
+            theme: synced.theme ?? prev.theme,
+            palette: synced.palette ?? prev.palette,
+          }));
+        }
+        if (synced.characterName) setOverlaySyncedCharName(synced.characterName);
+        if (synced.avatarPackId !== undefined) setOverlaySyncedAvatarId(synced.avatarPackId);
+        if (synced.mood) setCurrentMood(synced.mood);
+        if (typeof synced.moodIntensity === 'number') setCurrentMoodIntensity(synced.moodIntensity);
+        if (typeof synced.bubbleText === 'string') {
+          setDialogueQueue(synced.bubbleText ? [synced.bubbleText] : []);
+          setQueueIndex(0);
+        }
+        if (typeof synced.isGenerating === 'boolean') {
+          setIsGenerating(synced.isGenerating);
+        }
+        void refreshStorageData();
+      }
+    });
+
     const unsubTheme = window.rona?.ui?.onThemeChange?.((theme, palette) => {
       applyDocumentTheme(theme, palette);
+      setHostThemeSnapshot((prev) => ({
+        theme: theme === 'light' || theme === 'dark' ? theme : prev.theme,
+        palette: palette === 'plana' || palette === 'arona' ? palette : prev.palette,
+      }));
       // Re-query info.get() to guarantee 4-theme synchronization
       void syncThemeFromHost();
     });
 
     return () => {
+      alive = false;
+      unsubOverlay();
       unsubTheme?.();
       outreachAbortRef.current?.abort();
       audioLipControllerRef.current?.dispose();
@@ -263,7 +364,7 @@ export const App: React.FC = () => {
         window.clearTimeout(toastTimerRef.current);
       }
     };
-  }, [syncThemeFromHost, storage, refreshStorageData, refreshHostCharacters, refreshLlmStatus]);
+  }, [isOverlayMode, overlayBridge, syncThemeFromHost, storage, refreshStorageData, refreshHostCharacters, refreshLlmStatus]);
 
   const getOrCreateAudioLipController = useCallback(() => {
     if (!audioLipControllerRef.current) {
@@ -352,16 +453,128 @@ export const App: React.FC = () => {
   }, [activeState.activeCharacterId, allCharacters]);
 
   const activeAvatarId = useMemo(() => {
+    if (isOverlayMode && overlaySyncedAvatarId && avatarPacks.some((p) => p.id === overlaySyncedAvatarId)) {
+      return overlaySyncedAvatarId;
+    }
     const bound = activeState.avatarByCharacterId[activeCharacter.id] || activeCharacter.avatarPackId || null;
     if (bound && avatarPacks.some((p) => p.id === bound)) {
       return bound;
     }
     return avatarPacks[0]?.id ?? null;
-  }, [activeState.avatarByCharacterId, activeCharacter.id, activeCharacter.avatarPackId, avatarPacks]);
+  }, [isOverlayMode, overlaySyncedAvatarId, activeState.avatarByCharacterId, activeCharacter.id, activeCharacter.avatarPackId, avatarPacks]);
 
   const activeAvatarPack = useMemo(
     () => avatarPacks.find((p) => p.id === activeAvatarId) ?? null,
     [avatarPacks, activeAvatarId]
+  );
+
+  const effectiveOverlayCharacter = useMemo<CompanionCharacter>(() => {
+    if (isOverlayMode && overlaySyncedCharName && overlaySyncedCharName !== activeCharacter.name) {
+      return { ...activeCharacter, name: overlaySyncedCharName };
+    }
+    return activeCharacter;
+  }, [isOverlayMode, overlaySyncedCharName, activeCharacter]);
+
+  const buildCurrentOverlaySyncPayload = useCallback((): CompanionOverlaySyncedState => {
+    const activeBubble = isGenerating
+      ? streamingText.trim()
+      : (dialogueQueue[queueIndex] ?? '').trim();
+    return {
+      characterId: activeCharacter.id,
+      characterName: activeCharacter.name,
+      avatarPackId: activeAvatarId,
+      mood: String(currentMood),
+      moodIntensity: currentMoodIntensity,
+      theme: hostThemeSnapshot.theme,
+      palette: hostThemeSnapshot.palette,
+      bubbleText: activeBubble.slice(0, 400),
+      isGenerating,
+      updatedAt: Date.now(),
+    };
+  }, [
+    isGenerating,
+    streamingText,
+    dialogueQueue,
+    queueIndex,
+    activeCharacter.id,
+    activeCharacter.name,
+    activeAvatarId,
+    currentMood,
+    currentMoodIntensity,
+    hostThemeSnapshot.theme,
+    hostThemeSnapshot.palette,
+  ]);
+
+  // Continuously sync stage state to floating desktop overlay when open
+  useEffect(() => {
+    if (isOverlayMode || !desktopOverlaySupported || !desktopOverlayState.open) return;
+    void overlayBridge.syncState(buildCurrentOverlaySyncPayload());
+  }, [
+    isOverlayMode,
+    desktopOverlaySupported,
+    desktopOverlayState.open,
+    overlayBridge,
+    buildCurrentOverlaySyncPayload,
+  ]);
+
+  const handleToggleDesktopOverlay = useCallback(async () => {
+    if (!desktopOverlaySupported) return;
+    if (desktopOverlayState.open) {
+      const next = await overlayBridge.close();
+      if (next) setDesktopOverlayState(next);
+      else setDesktopOverlayState((prev) => ({ ...prev, open: false }));
+      showToast('동반자 창으로 복귀했습니다.', 'info');
+    } else {
+      const next = await overlayBridge.open(buildCurrentOverlaySyncPayload());
+      if (next) setDesktopOverlayState(next);
+      else setDesktopOverlayState((prev) => ({ ...prev, open: true }));
+      showToast('바탕화면 플로팅 동반자를 열었습니다.', 'success');
+    }
+  }, [desktopOverlaySupported, desktopOverlayState.open, overlayBridge, buildCurrentOverlaySyncPayload, showToast]);
+
+  const handleOverlayToggleRoaming = useCallback(() => {
+    const nextEnabled = !desktopOverlayState.roaming;
+    setDesktopOverlayState((prev) => ({ ...prev, roaming: nextEnabled, roamingPaused: false }));
+    void overlayBridge.setRoaming(nextEnabled, false);
+  }, [desktopOverlayState.roaming, overlayBridge]);
+
+  const handleOverlayToggleClickThroughLock = useCallback(() => {
+    const nextLocked = !desktopOverlayState.clickThroughLocked;
+    setDesktopOverlayState((prev) => ({ ...prev, clickThroughLocked: nextLocked }));
+    void overlayBridge.setClickThrough(!nextLocked, nextLocked);
+  }, [desktopOverlayState.clickThroughLocked, overlayBridge]);
+
+  const handleOverlayToggleAlwaysOnTop = useCallback(() => {
+    const nextTop = !desktopOverlayState.alwaysOnTop;
+    setDesktopOverlayState((prev) => ({ ...prev, alwaysOnTop: nextTop }));
+    void overlayBridge.setAlwaysOnTop(nextTop);
+  }, [desktopOverlayState.alwaysOnTop, overlayBridge]);
+
+  const handleOverlayReturnToMain = useCallback(() => {
+    void overlayBridge.focusMain();
+    void overlayBridge.close();
+  }, [overlayBridge]);
+
+  const handleOverlayMoveBy = useCallback(
+    (dx: number, dy: number) => {
+      void overlayBridge.moveBy(dx, dy);
+    },
+    [overlayBridge]
+  );
+
+  const handleOverlaySetClickThrough = useCallback(
+    (ignore: boolean) => {
+      void overlayBridge.setClickThrough(ignore);
+    },
+    [overlayBridge]
+  );
+
+  const handleOverlayInteractionActiveChange = useCallback(
+    (active: boolean) => {
+      if (!desktopOverlayState.roaming) return;
+      void overlayBridge.setRoaming(true, active);
+    },
+    [desktopOverlayState.roaming, overlayBridge]
   );
 
   // Load chat history when active character changes
@@ -816,6 +1029,58 @@ export const App: React.FC = () => {
     }
   }, [pendingConfirm, confirmBusy, showToast]);
 
+  if (isOverlayMode) {
+    return (
+      <div
+        data-companion-overlay-root="true"
+        className="flex h-full flex-col overflow-hidden bg-transparent"
+      >
+        <StageCanvas
+          character={effectiveOverlayCharacter}
+          avatarPack={activeAvatarPack}
+          cubismCoreVersion={cubismCoreVersion}
+          spineRuntimeVersion={spineRuntimeVersion}
+          settings={settings}
+          compactMode={false}
+          overlayMode={true}
+          overlayRoaming={desktopOverlayState.roaming}
+          overlayClickThroughLocked={desktopOverlayState.clickThroughLocked}
+          overlayAlwaysOnTop={desktopOverlayState.alwaysOnTop}
+          currentMood={currentMood}
+          currentMoodIntensity={currentMoodIntensity}
+          dialogueQueue={dialogueQueue}
+          queueIndex={queueIndex}
+          innerThought={undefined}
+          streamingText={streamingText}
+          isGenerating={isGenerating}
+          audioLipLevel={audioLipLevel}
+          audioLipPlaying={audioLipPlaying}
+          onPlaySampleAudio={() => void handlePlaySampleAudioLipSync()}
+          onPlayLocalAudio={(file) => void handlePlayLocalAudioLipSync(file)}
+          onStopAudio={handleStopAudioLipSync}
+          onAdvanceQueue={() =>
+            setQueueIndex((idx) => Math.min(idx + 1, Math.max(0, dialogueQueue.length - 1)))
+          }
+          onExitCompactMode={() => {}}
+          onUserInteraction={markUserActivity}
+          onRestoreBaseMood={() => {
+            setCurrentMood('neutral');
+            setCurrentMoodIntensity(0.5);
+          }}
+          onOpenAvatarRegistry={() => {}}
+          onOpenSettings={() => {}}
+          onOverlayToggleRoaming={handleOverlayToggleRoaming}
+          onOverlayToggleClickThroughLock={handleOverlayToggleClickThroughLock}
+          onOverlayToggleAlwaysOnTop={handleOverlayToggleAlwaysOnTop}
+          onOverlayReturnToMain={handleOverlayReturnToMain}
+          onOverlayMoveBy={handleOverlayMoveBy}
+          onOverlaySetClickThrough={handleOverlaySetClickThrough}
+          onOverlayInteractionActiveChange={handleOverlayInteractionActiveChange}
+        />
+      </div>
+    );
+  }
+
   return (
     <div className="flex h-full flex-col overflow-hidden">
       {/* Fixed 53px Top Header (hidden in Compact View) */}
@@ -875,6 +1140,21 @@ export const App: React.FC = () => {
             >
               <Minimize2 className="h-5 w-5" />
             </button>
+
+            {desktopOverlaySupported && (
+              <button
+                type="button"
+                data-desktop-overlay-toggle="true"
+                onClick={() => void handleToggleDesktopOverlay()}
+                className={`touch-target rounded-xl ${
+                  desktopOverlayState.open ? 'kora-btn-tonal' : 'kora-btn-glass'
+                }`}
+                aria-label={desktopOverlayState.open ? '창으로 복귀' : '바탕화면으로 꺼내기'}
+                title={desktopOverlayState.open ? '창으로 복귀' : '바탕화면으로 꺼내기'}
+              >
+                <PictureInPicture2 className="h-5 w-5" />
+              </button>
+            )}
 
             <button
               type="button"

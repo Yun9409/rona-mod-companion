@@ -9,9 +9,9 @@ import type {
 
 /**
  * Curated offline dictionary for VTuber / Live2D expressions, gestures, outfits,
- * and toggle controls across Chinese (Simplified/Traditional), Japanese, and English.
- * Longest phrases are matched first during translation so compound names like
- * `正常手关闭` -> `기본 손 끄기` and `手势游戏机` -> `손짓 게임기` read naturally.
+ * animal parts, props, visual effects, and toggle controls across Chinese
+ * (Simplified/Traditional), Japanese, English, and standalone symbols.
+ * Longest phrases are matched first during translation.
  */
 export const OFFLINE_GIMMICK_DICTIONARY: ReadonlyArray<readonly [string, string]> = [
   // Multi-character Chinese phrases (longest first)
@@ -31,92 +31,223 @@ export const OFFLINE_GIMMICK_DICTIONARY: ReadonlyArray<readonly [string, string]
   ['猫耳关闭', '고양이 귀 끄기'],
   ['猫耳打开', '고양이 귀 켜기'],
   ['猫耳开关', '고양이 귀 전환'],
+  ['兔耳关闭', '토끼 귀 끄기'],
+  ['兔耳打开', '토끼 귀 켜기'],
+  ['兔耳开关', '토끼 귀 전환'],
+  ['翅膀关闭', '날개 끄기'],
+  ['翅膀打开', '날개 켜기'],
+  ['翅膀开关', '날개 전환'],
+  ['尾巴关闭', '꼬리 끄기'],
+  ['尾巴打开', '꼬리 켜기'],
+  ['尾巴开关', '꼬리 전환'],
+  ['光环关闭', '헤일로 끄기'],
+  ['光环打开', '헤일로 켜기'],
+  ['光环开关', '헤일로 전환'],
+  ['眼镜关闭', '안경 끄기'],
+  ['眼镜打开', '안경 켜기'],
+  ['眼镜开关', '안경 전환'],
   ['手势游戏机', '손짓 게임기'],
   ['手势拿电话', '손짓 전화 들기'],
   ['手势举手', '손짓 손 들기'],
   ['手势棉花棒', '손짓 면봉'],
+  ['天使翅膀', '천사 날개'],
+  ['恶魔翅膀', '악마 날개'],
+  ['天使光环', '천사 헤일로'],
+  ['瞳孔缩小', '동공 축소'],
+  ['瞳孔放大', '동공 확대'],
+  ['竖大拇指', '엄지 척'],
+  ['眼部高光', '눈 하이라이트'],
+  ['去除高光', '눈 하이라이트 끄기'],
+  ['取消高光', '눈 하이라이트 끄기'],
   ['拿电话', '전화 들기'],
   ['打电话', '전화하기'],
   ['游戏机', '게임기'],
   ['棉花棒', '면봉'],
   ['剪刀手', '브이 손짓'],
   ['双马尾', '트윈테일'],
+  ['单马尾', '포니테일'],
+  ['高马尾', '하이 포니테일'],
+  ['低马尾', '로우 포니테일'],
+  ['麻花辫', '땋은 머리'],
+  ['丸子头', '만두 머리'],
   ['星星眼', '별 눈'],
   ['爱心眼', '하트 눈'],
   ['蚊香眼', '빙글 눈'],
   ['死鱼眼', '동태 눈'],
+  ['豆豆眼', '콩 눈'],
+  ['钻石眼', '다이아 눈'],
+  ['眼高光', '눈 하이라이트'],
+  ['去高光', '하이라이트 끄기'],
+  ['无高光', '하이라이트 없음'],
+  ['异色瞳', '오드아이'],
+  ['气鼓鼓', '볼 부풀리기'],
+  ['吐舌头', '혀 내밀기'],
+  ['咬手指', '손가락 깨물기'],
   ['麦克风', '마이크'],
   ['蝴蝶结', '리본'],
   ['贝雷帽', '베레모'],
+  ['巫师帽', '마녀 모자'],
+  ['水手服', '세일러복'],
+  ['连衣裙', '원피스'],
+  ['女仆装', '메이드복'],
+  ['运动服', '체육복'],
+  ['创可贴', '반창고'],
+  ['单片眼镜', '모노클'],
+  ['棒棒糖', '막대사탕'],
+  ['冰淇淋', '아이스크림'],
+  ['数位板', '타블렛'],
+  ['笔记本', '노트북'],
+  ['魔法棒', '마법봉'],
+  ['恶魔角', '악마 뿔'],
+  ['精灵耳', '엘프 귀'],
+  ['小恶魔', '소악마'],
   ['白眼', '흰자'],
+  ['猫嘴', '고양이 입'],
+  ['歪嘴', '비뚤어진 입'],
+  ['抿嘴', '입 다물기'],
+  ['虎牙', '송곳니'],
+  ['露齿', '이 보이기'],
+  ['口水', '침 흘리기'],
+  ['高光', '하이라이트'],
   ['猫耳开', '고양이 귀 켜기'],
   ['猫耳关', '고양이 귀 끄기'],
   ['兔耳开', '토끼 귀 켜기'],
   ['兔耳关', '토끼 귀 끄기'],
   ['关闭', '끄기'],
   ['打开', '켜기'],
+  ['开启', '켜기'],
   ['开关', '전환'],
   ['切换', '전환'],
   ['隐藏', '숨기기'],
   ['显示', '표시'],
+  ['消失', '숨기기'],
+  ['出现', '표시'],
+  ['脱掉', '벗기'],
+  ['穿上', '입기'],
+  ['摘下', '벗기'],
+  ['戴上', '쓰기'],
+  ['去除', '제거'],
+  ['移除', '제거'],
   ['重置', '초기화'],
   ['恢复', '복귀'],
+  ['还原', '복귀'],
+  ['复原', '복귀'],
   ['默认', '기본'],
   ['正常', '기본'],
   ['普通', '기본'],
   ['原版', '기본'],
+  ['放大', '크게'],
+  ['缩小', '작게'],
+  ['变大', '크게'],
+  ['变小', '작게'],
+  ['大小', '크기'],
+  ['尺寸', '크기'],
+  ['缩放', '크기 조절'],
+  ['换色', '색상 변경'],
+  ['变色', '색상 변경'],
+  ['透明', '투명'],
+  ['半透明', '반투명'],
   ['水印', '워터마크'],
+  ['签名', '서명'],
   ['外套', '겉옷'],
   ['大衣', '코트'],
+  ['风衣', '트렌치코트'],
   ['夹克', '재킷'],
+  ['西装', '정장'],
   ['卫衣', '후드티'],
   ['毛衣', '스웨터'],
+  ['针织衫', '니트'],
   ['衬衫', '셔츠'],
   ['衬衣', '셔츠'],
   ['裙子', '치마'],
+  ['礼服', '드레스'],
+  ['旗袍', '치파오'],
+  ['和服', '기모노'],
   ['衣服', '의상'],
   ['服装', '의상'],
+  ['服饰', '의상'],
   ['换装', '의상 변경'],
   ['校服', '교복'],
+  ['制服', '제복'],
   ['睡衣', '잠옷'],
+  ['泳装', '수영복'],
   ['女仆', '메이드'],
+  ['围裙', '앞치마'],
+  ['披风', '망토'],
+  ['斗篷', '망토'],
+  ['手套', '장갑'],
+  ['丝袜', '스타킹'],
+  ['袜子', '양말'],
   ['发饰', '머리 장식'],
   ['头饰', '머리 장식'],
   ['发卡', '머리핀'],
   ['发夹', '머리핀'],
+  ['发箍', '머리띠'],
+  ['发带', '헤어밴드'],
   ['头纱', '베일'],
   ['围巾', '목도리'],
+  ['领结', '나비넥타이'],
   ['领带', '넥타이'],
   ['丝带', '리본'],
   ['帽子', '모자'],
+  ['皇冠', '왕관'],
+  ['王冠', '왕관'],
   ['眼镜', '안경'],
   ['墨镜', '선글라스'],
   ['口罩', '마스크'],
   ['眼罩', '안대'],
+  ['耳机', '헤드폰'],
+  ['耳麦', '헤드셋'],
   ['耳环', '귀걸이'],
   ['项链', '목걸이'],
   ['项圈', '초커'],
+  ['颈环', '초커'],
+  ['铃铛', '방울'],
+  ['胸针', '브로치'],
+  ['徽章', '배지'],
+  ['背包', '백팩'],
+  ['书包', '가방'],
+  ['装饰', '장식'],
   ['猫耳', '고양이 귀'],
   ['兔耳', '토끼 귀'],
   ['狐耳', '여우 귀'],
   ['狗耳', '강아지 귀'],
+  ['狼耳', '늑대 귀'],
+  ['熊耳', '곰 귀'],
   ['兽耳', '동물 귀'],
   ['耳朵', '귀'],
+  ['猫尾', '고양이 꼬리'],
+  ['狐尾', '여우 꼬리'],
+  ['兔尾', '토끼 꼬리'],
+  ['恶魔尾', '악마 꼬리'],
   ['尾巴', '꼬리'],
   ['翅膀', '날개'],
+  ['羽翼', '날개'],
   ['光环', '헤일로'],
+  ['羊角', '양 뿔'],
+  ['龙角', '용 뿔'],
+  ['鹿角', '사슴 뿔'],
   ['呆毛', '바보털'],
   ['长发', '긴 머리'],
   ['短发', '짧은 머리'],
   ['马尾', '포니테일'],
+  ['卷发', '곱슬 머리'],
+  ['直发', '생머리'],
+  ['披发', '푼 머리'],
+  ['散发', '푼 머리'],
+  ['盘发', '올림머리'],
   ['刘海', '앞머리'],
+  ['鬓角', '옆머리'],
   ['后发', '뒷머리'],
+  ['挑染', '브릿지'],
   ['头发', '머리'],
   ['发型', '헤어'],
   ['哭泣', '울기'],
+  ['大哭', '펑펑 울기'],
   ['流泪', '눈물'],
   ['哭哭', '울기'],
   ['泪眼', '눈물 눈'],
+  ['泪目', '눈물 글썽'],
   ['委屈', '서운함'],
   ['伤心', '슬픔'],
   ['难过', '슬픔'],
@@ -124,111 +255,244 @@ export const OFFLINE_GIMMICK_DICTIONARY: ReadonlyArray<readonly [string, string]
   ['愤怒', '분노'],
   ['鼓嘴', '볼 부풀리기'],
   ['嘟嘴', '입 삐죽'],
+  ['傲娇', '새침함'],
+  ['鄙视', '경멸'],
+  ['嫌弃', '질색'],
   ['脸红', '볼 붉히기'],
   ['害羞', '수줍음'],
   ['红晕', '홍조'],
   ['腮红', '볼터치'],
   ['开心', '기쁨'],
   ['高兴', '기쁨'],
+  ['快乐', '기쁨'],
+  ['兴奋', '신남'],
+  ['期待', '기대'],
+  ['得意', '으쓱함'],
   ['微笑', '미소'],
+  ['苦笑', '쓴웃음'],
+  ['坏笑', '장난스런 미소'],
+  ['邪笑', '짓궂은 미소'],
   ['笑脸', '웃는 얼굴'],
   ['大笑', '활짝 웃기'],
   ['惊讶', '놀람'],
+  ['惊吓', '깜짝 놀람'],
   ['震惊', '깜짝 놀람'],
   ['吃惊', '놀람'],
   ['惊恐', '놀람'],
+  ['害怕', '두려움'],
+  ['恐惧', '두려움'],
+  ['慌张', '당황'],
+  ['疑惑', '의아함'],
+  ['困惑', '곤란함'],
+  ['思考', '생각 중'],
+  ['认真', '진지함'],
   ['无语', '할 말 없음'],
+  ['沉默', '침묵'],
+  ['叹气', '한숨'],
   ['流汗', '식은땀'],
   ['汗颜', '식은땀'],
   ['黑脸', '어두운 표정'],
   ['黑化', '어두운 표정'],
+  ['阴沉', '침울함'],
+  ['病娇', '집착 표정'],
   ['阴影', '그림자'],
+  ['眩晕', '어지러움'],
   ['眯眼', '실눈'],
   ['闭眼', '눈 감기'],
+  ['睁眼', '눈 뜨기'],
   ['眨眼', '윙크'],
   ['吐舌', '혀 내밀기'],
   ['张嘴', '입 벌리기'],
+  ['咬唇', '입술 깨물기'],
   ['睡觉', '잠자기'],
   ['发呆', '멍함'],
+  ['呆滞', '멍함'],
   ['手势', '손짓'],
   ['举手', '손 들기'],
   ['挥手', '손 흔들기'],
   ['招手', '손 흔들기'],
+  ['托腮', '턱 괴기'],
+  ['托脸', '볼 감싸기'],
+  ['捂嘴', '입 가리기'],
+  ['捂脸', '얼굴 가리기'],
+  ['叉腰', '허리에 손'],
+  ['抱胸', '팔짱 끼기'],
+  ['点赞', '좋아요'],
   ['比心', '손하트'],
   ['比耶', '브이'],
+  ['捏脸', '볼 꼬집기'],
+  ['摸头', '머리 쓰다듬기'],
+  ['握拳', '주먹 쥐기'],
+  ['祈祷', '기도'],
+  ['鼓掌', '박수'],
   ['双手', '양손'],
   ['左手', '왼손'],
   ['右手', '오른손'],
+  ['键盘', '키보드'],
+  ['鼠标', '마우스'],
   ['电话', '전화'],
   ['手机', '휴대폰'],
   ['手柄', '게임패드'],
   ['话筒', '마이크'],
+  ['吉他', '기타'],
+  ['相机', '카메라'],
+  ['画板', '화판'],
   ['咖啡', '커피'],
   ['奶茶', '밀크티'],
+  ['茶杯', '찻잔'],
+  ['水杯', '물컵'],
   ['杯子', '컵'],
+  ['饮料', '음료'],
+  ['蛋糕', '케이크'],
+  ['饼干', '쿠키'],
+  ['苹果', '사과'],
   ['画笔', '붓'],
+  ['钢笔', '펜'],
+  ['书本', '책'],
   ['抱枕', '쿠션'],
   ['玩偶', '인형'],
+  ['娃娃', '인형'],
+  ['猫咪', '고양이'],
+  ['小猫', '아기 고양이'],
+  ['小狗', '강아지'],
+  ['宠物', '반려동물'],
   ['雨伞', '우산'],
+  ['扇子', '부채'],
+  ['鲜花', '꽃'],
+  ['玫瑰', '장미'],
+  ['气球', '풍선'],
+  ['法杖', '지팡이'],
+  ['盾牌', '방패'],
+  ['道具', '소품'],
+  ['表情', '표정'],
+  ['动作', '모션'],
   ['背景', '배경'],
+  ['边框', '테두리'],
   ['发光', '발광'],
-  ['特效', '효과'],
+  ['闪光', '반짝임'],
+  ['闪烁', '반짝임'],
+  ['粒子', '파티클'],
+  ['特效', '이펙트'],
   ['滤镜', '필터'],
+  ['暗化', '어둡게'],
+  ['变暗', '어둡게'],
+  ['变亮', '밝게'],
+  ['爱心', '하트'],
+  ['星星', '별'],
+  ['花瓣', '꽃잎'],
+  ['雪花', '눈송이'],
+  ['雨滴', '빗방울'],
+  ['火焰', '불꽃'],
+  ['闪电', '번개'],
+  ['气泡', '거품'],
+  ['烟雾', '연기'],
   // Traditional Chinese variants
   ['關閉', '끄기'],
   ['打開', '켜기'],
+  ['開啟', '켜기'],
   ['開關', '전환'],
   ['切換', '전환'],
   ['隱藏', '숨기기'],
   ['顯示', '표시'],
+  ['重置', '초기화'],
+  ['恢復', '복귀'],
+  ['默認', '기본'],
   ['長髮', '긴 머리'],
   ['短髮', '짧은 머리'],
+  ['雙馬尾', '트윈테일'],
   ['髮飾', '머리 장식'],
   ['頭飾', '머리 장식'],
   ['臉紅', '볼 붉히기'],
+  ['紅暈', '홍조'],
   ['生氣', '화남'],
+  ['憤怒', '분노'],
   ['驚訝', '놀람'],
+  ['震驚', '깜짝 놀람'],
   ['開心', '기쁨'],
+  ['高興', '기쁨'],
+  ['難過', '슬픔'],
+  ['傷心', '슬픔'],
+  ['流淚', '눈물'],
+  ['淚眼', '눈물 눈'],
   ['手勢', '손짓'],
   ['舉手', '손 들기'],
+  ['揮手', '손 흔들기'],
   ['遊戲機', '게임기'],
   ['電話', '전화'],
+  ['手機', '휴대폰'],
+  ['麥克風', '마이크'],
   ['眼鏡', '안경'],
   ['貓耳', '고양이 귀'],
+  ['兔耳', '토끼 귀'],
   ['翅膀', '날개'],
+  ['光環', '헤일로'],
+  ['愛心眼', '하트 눈'],
+  ['星星眼', '별 눈'],
+  ['愛心', '하트'],
+  ['濾鏡', '필터'],
+  ['變大', '크게'],
+  ['變小', '작게'],
   // Japanese terms
+  ['ハイライトオフ', '눈 하이라이트 끄기'],
+  ['ハイライト', '눈 하이라이트'],
   ['ウインク', '윙크'],
   ['メガネ', '안경'],
   ['眼鏡', '안경'],
+  ['サングラス', '선글라스'],
+  ['マスク', '마스크'],
+  ['眼帯', '안대'],
+  ['ヘッドホン', '헤드폰'],
   ['リボン', '리본'],
   ['ジャケット', '재킷'],
   ['コート', '코트'],
   ['フード', '후드'],
   ['パーカー', '후드티'],
+  ['制服', '교복'],
+  ['ドレス', '드레스'],
+  ['メイド', '메이드'],
   ['マイク', '마이크'],
   ['スマホ', '휴대폰'],
+  ['ゲーム機', '게임기'],
+  ['コーヒー', '커피'],
   ['オフ', '끄기'],
   ['オン', '켜기'],
   ['切替', '전환'],
+  ['切り替え', '전환'],
   ['非表示', '숨기기'],
   ['表示', '표시'],
+  ['リセット', '초기화'],
   ['赤面', '볼 붉히기'],
   ['照れ', '수줍음'],
   ['笑顔', '미소'],
+  ['喜び', '기쁨'],
   ['怒り', '화남'],
   ['悲しみ', '슬픔'],
+  ['泣き', '울기'],
   ['驚き', '놀람'],
+  ['ジト目', '째려보기'],
+  ['ぐるぐる目', '빙글 눈'],
+  ['青ざめ', '창백함'],
+  ['涙目', '눈물 눈'],
+  ['星目', '별 눈'],
+  ['ハート目', '하트 눈'],
+  ['キラキラ', '반짝임'],
+  ['エフェクト', '이펙트'],
+  ['猫耳', '고양이 귀'],
+  ['うさ耳', '토끼 귀'],
+  ['ケモ耳', '동물 귀'],
+  ['天使の輪', '헤일로'],
+  ['翼', '날개'],
   ['長髪', '긴 머리'],
   ['短髪', '짧은 머리'],
+  ['ツインテール', '트윈테일'],
+  ['ポニーテール', '포니테일'],
   ['上着', '겉옷'],
   ['衣装', '의상'],
   ['尻尾', '꼬리'],
   ['通常', '기본'],
-  ['青ざめ', '창백함'],
-  ['涙目', '눈물 눈'],
-  ['ハイライト', '눈 하이라이트'],
-  ['星目', '별 눈'],
-  ['ハート目', '하트 눈'],
+  ['デフォルト', '기본'],
+  ['バイバイ', '손 흔들기'],
+  ['ピース', '브이'],
   // Single CJK characters (matched after all multi-char phrases)
   ['手', '손'],
   ['笑', '웃음'],
@@ -237,23 +501,32 @@ export const OFFLINE_GIMMICK_DICTIONARY: ReadonlyArray<readonly [string, string]
   ['涙', '눈물'],
   ['怒', '화남'],
   ['惊', '놀람'],
+  ['驚', '놀람'],
   ['汗', '땀'],
   ['困', '졸림'],
   ['睡', '잠자기'],
   ['呆', '멍함'],
+  ['晕', '어지러움'],
   ['角', '뿔'],
   ['伞', '우산'],
   ['笔', '펜'],
   ['书', '책'],
+  ['剑', '검'],
   ['刀', '칼'],
   ['枪', '총'],
+  ['花', '꽃'],
   ['翼', '날개'],
   ['羽', '날개'],
+  ['尾', '꼬리'],
+  ['耳', '귀'],
   ['髪', '머리'],
+  ['发', '머리'],
   ['开', '켜기'],
   ['关', '끄기'],
   ['開', '켜기'],
   ['關', '끄기'],
+  ['大', '크게'],
+  ['小', '작게'],
 ];
 
 const ENGLISH_GIMMICK_DICTIONARY: ReadonlyArray<readonly [RegExp, string]> = [
@@ -261,47 +534,123 @@ const ENGLISH_GIMMICK_DICTIONARY: ReadonlyArray<readonly [RegExp, string]> = [
   [/\blong\s+hair\b/gi, '긴 머리'],
   [/\bshort\s+hair\b/gi, '짧은 머리'],
   [/\bcat\s+ears?\b/gi, '고양이 귀'],
+  [/\bbunny\s+ears?\b/gi, '토끼 귀'],
+  [/\brabbit\s+ears?\b/gi, '토끼 귀'],
+  [/\bfox\s+ears?\b/gi, '여우 귀'],
+  [/\bwolf\s+ears?\b/gi, '늑대 귀'],
+  [/\bdog\s+ears?\b/gi, '강아지 귀'],
+  [/\belf\s+ears?\b/gi, '엘프 귀'],
   [/\bstar\s+eyes?\b/gi, '별 눈'],
   [/\bheart\s+eyes?\b/gi, '하트 눈'],
+  [/\bspiral\s+eyes?\b/gi, '빙글 눈'],
+  [/\bcat\s+mouth\b/gi, '고양이 입'],
+  [/\beye\s+highlight\b/gi, '눈 하이라이트'],
   [/\bhand\s+gesture\b/gi, '손짓'],
   [/\bnormal\s+hand\b/gi, '기본 손'],
   [/\bnormal\s+arm\b/gi, '기본 팔'],
   [/\bturn\s+off\b/gi, '끄기'],
   [/\bturn\s+on\b/gi, '켜기'],
   [/\bgamepad\b/gi, '게임기'],
+  [/\bcontroller\b/gi, '게임패드'],
+  [/\bkeyboard\b/gi, '키보드'],
   [/\bphone\b/gi, '전화'],
+  [/\bsunglasses\b/gi, '선글라스'],
   [/\bglasses\b/gi, '안경'],
+  [/\bheadphones?\b/gi, '헤드폰'],
+  [/\beyepatch\b/gi, '안대'],
+  [/\bmask\b/gi, '마스크'],
+  [/\bbandaid\b/gi, '반창고'],
   [/\bcoat\b/gi, '겉옷'],
   [/\bjacket\b/gi, '재킷'],
   [/\bhoodie\b/gi, '후드티'],
+  [/\bsweater\b/gi, '스웨터'],
+  [/\bshirt\b/gi, '셔츠'],
+  [/\bdress\b/gi, '드레스'],
+  [/\bskirt\b/gi, '치마'],
+  [/\buniform\b/gi, '교복'],
+  [/\bmaid\b/gi, '메이드'],
+  [/\bkimono\b/gi, '기모노'],
+  [/\bpajamas?\b/gi, '잠옷'],
+  [/\bapron\b/gi, '앞치마'],
+  [/\bcape\b/gi, '망토'],
+  [/\bscarf\b/gi, '목도리'],
+  [/\bchoker\b/gi, '초커'],
+  [/\bbowtie\b/gi, '나비넥타이'],
+  [/\bnecklace\b/gi, '목걸이'],
+  [/\bearrings?\b/gi, '귀걸이'],
+  [/\bgloves?\b/gi, '장갑'],
+  [/\bcrown\b/gi, '왕관'],
+  [/\bberet\b/gi, '베레모'],
+  [/\bveil\b/gi, '베일'],
   [/\bhat\b/gi, '모자'],
   [/\bribbon\b/gi, '리본'],
   [/\bwings?\b/gi, '날개'],
   [/\btail\b/gi, '꼬리'],
   [/\bhalo\b/gi, '헤일로'],
+  [/\bhorns?\b/gi, '뿔'],
+  [/\bahoge\b/gi, '바보털'],
+  [/\btwintails?\b/gi, '트윈테일'],
+  [/\bponytail\b/gi, '포니테일'],
+  [/\bbangs\b/gi, '앞머리'],
   [/\boutfit\b/gi, '의상'],
   [/\baccessory\b/gi, '장식'],
   [/\bmic(?:rophone)?\b/gi, '마이크'],
+  [/\bcoffee\b/gi, '커피'],
+  [/\bboba\b/gi, '밀크티'],
+  [/\btea\b/gi, '차'],
+  [/\blollipop\b/gi, '막대사탕'],
+  [/\bumbrella\b/gi, '우산'],
+  [/\bflower\b/gi, '꽃'],
+  [/\bplushie\b/gi, '인형'],
+  [/\bpillow\b/gi, '쿠션'],
+  [/\bpet\b/gi, '반려동물'],
+  [/\bcat\b/gi, '고양이'],
+  [/\bwand\b/gi, '마법봉'],
+  [/\bsword\b/gi, '검'],
   [/\bblush\b/gi, '볼 붉히기'],
   [/\bshy\b/gi, '수줍음'],
   [/\bhappy\b/gi, '기쁨'],
   [/\bsmile\b/gi, '미소'],
+  [/\bsmug\b/gi, '으쓱함'],
+  [/\byandere\b/gi, '집착 표정'],
   [/\bsad\b/gi, '슬픔'],
   [/\bcry(?:ing)?\b/gi, '울기'],
   [/\btears?\b/gi, '눈물'],
+  [/\bteary\b/gi, '눈물 글썽'],
   [/\bangry\b/gi, '화남'],
   [/\bmad\b/gi, '화남'],
   [/\bpout\b/gi, '삐짐'],
   [/\bsurprised?\b/gi, '놀람'],
   [/\bshock(?:ed)?\b/gi, '깜짝 놀람'],
   [/\bwink\b/gi, '윙크'],
+  [/\btongue\b/gi, '혀 내밀기'],
+  [/\bfang\b/gi, '송곳니'],
+  [/\bdrool\b/gi, '침 흘리기'],
   [/\bsweat\b/gi, '땀'],
+  [/\bdizzy\b/gi, '어지러움'],
+  [/\bdaze\b/gi, '멍함'],
   [/\bsleep(?:ing|y)?\b/gi, '잠자기'],
+  [/\bhighlight\b/gi, '하이라이트'],
+  [/\bpupil\b/gi, '동공'],
+  [/\bsparkle\b/gi, '반짝임'],
+  [/\bglow\b/gi, '발광'],
+  [/\beffect\b/gi, '이펙트'],
+  [/\bparticle\b/gi, '파티클'],
+  [/\bfilter\b/gi, '필터'],
   [/\bshadow\b/gi, '그림자'],
+  [/\bgloom\b/gi, '어두운 표정'],
   [/\bdark\b/gi, '어두움'],
+  [/\bbigger\b/gi, '크게'],
+  [/\bsmaller\b/gi, '작게'],
+  [/\bsize\b/gi, '크기'],
+  [/\bscale\b/gi, '크기 조절'],
+  [/\bzoom\b/gi, '확대'],
   [/\bneutral\b/gi, '기본'],
   [/\bdefault\b/gi, '기본'],
   [/\bnormal\b/gi, '기본'],
+  [/\breset\b/gi, '초기화'],
+  [/\brestore\b/gi, '복귀'],
+  [/\bremove\b/gi, '제거'],
   [/\btoggle\b/gi, '전환'],
   [/\bswitch\b/gi, '전환'],
   [/\bhide\b/gi, '숨기기'],
@@ -313,9 +662,42 @@ const ENGLISH_GIMMICK_DICTIONARY: ReadonlyArray<readonly [RegExp, string]> = [
   [/\bhand(?:s)?\b/gi, '손'],
   [/\bhair\b/gi, '머리'],
   [/\bwave\b/gi, '손 흔들기'],
+  [/\bheart\b/gi, '하트'],
+  [/\bstar\b/gi, '별'],
+];
+
+const STANDALONE_SYMBOL_TRANSLATIONS: ReadonlyArray<readonly [RegExp, string]> = [
+  [/^[!！❗❕]+$/, '느낌표'],
+  [/^[?？❓❔]+$/, '물음표'],
+  [/^[♥❤♡💕💖💗💓💘]+$/u, '하트'],
+  [/^[★☆⭐]+$/u, '별'],
+  [/^[✨🌟]+$/u, '반짝임'],
+  [/^[💢]+$/u, '화남 표시'],
+  [/^[💧💦]+$/u, '식은땀'],
+  [/^[🎵🎶]+$/u, '음표'],
+  [/^[💤]+$/u, '졸림'],
+];
+
+const INLINE_SYMBOL_REPLACEMENTS: ReadonlyArray<readonly [string, string]> = [
+  ['♥', '하트'],
+  ['❤', '하트'],
+  ['♡', '하트'],
+  ['★', '별'],
+  ['☆', '별'],
+  ['⭐', '별'],
+  ['✨', '반짝임'],
+  ['💢', '화남 표시'],
+  ['💧', '식은땀'],
+  ['💦', '식은땀'],
+  ['🎵', '음표'],
+  ['🎶', '음표'],
+  ['💤', '졸림'],
 ];
 
 const SORTED_CJK_DICT = [...OFFLINE_GIMMICK_DICTIONARY].sort((a, b) => b[0].length - a[0].length);
+
+const PURE_KEY_CODE_RE =
+  /^(?:[a-z]|f1[0-2]|f[1-9]|n\d|num\d|numpad\d|keypad\d|alpha\d|\d{1,2}|lt|rt|mt|leftmousebutton|rightmousebutton|middlemousebutton)$/i;
 
 function stripBom(text: string): string {
   return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
@@ -345,6 +727,11 @@ export function translateGimmickLabelOffline(rawLabel: string): string {
     .trim();
   if (!trimmed) return '';
 
+  // Translate standalone symbol descriptions (`！`, `?`, `♥`, `★`, etc.) cleanly
+  for (const [re, label] of STANDALONE_SYMBOL_TRANSLATIONS) {
+    if (re.test(trimmed)) return label;
+  }
+
   // Keep pure short key codes like F1..F12, N0..N9, A..Z, LT, RT untouched
   if (/^(?:[A-Z]{1,2}|F\d{1,2}|N\d|\d{1,2})$/i.test(trimmed)) {
     return trimmed;
@@ -364,47 +751,123 @@ export function translateGimmickLabelOffline(rawLabel: string): string {
     working = working.replace(re, ` ${dst} `);
   }
 
+  // Replace inline expressive symbols embedded in labels (e.g. `脸红♥` -> `볼 붉히기 하트`)
+  for (const [sym, dst] of INLINE_SYMBOL_REPLACEMENTS) {
+    if (working.includes(sym)) {
+      working = working.split(sym).join(` ${dst} `);
+    }
+  }
+
   const normalized = sanitizeGimmickDisplayLabel(working);
   return normalized || trimmed;
 }
 
+function normalizeModifierToken(low: string): string | null {
+  if (
+    low === 'ctrl' ||
+    low === 'control' ||
+    low === 'leftcontrol' ||
+    low === 'rightcontrol' ||
+    low === 'lctrl' ||
+    low === 'rctrl'
+  ) {
+    return 'ctrl';
+  }
+  if (
+    low === 'alt' ||
+    low === 'leftalt' ||
+    low === 'rightalt' ||
+    low === 'lalt' ||
+    low === 'ralt'
+  ) {
+    return 'alt';
+  }
+  if (
+    low === 'shift' ||
+    low === 'leftshift' ||
+    low === 'rightshift' ||
+    low === 'lshift' ||
+    low === 'rshift'
+  ) {
+    return 'shift';
+  }
+  if (
+    low === 'cmd' ||
+    low === 'command' ||
+    low === 'leftcommand' ||
+    low === 'rightcommand' ||
+    low === 'meta' ||
+    low === 'leftmeta' ||
+    low === 'rightmeta' ||
+    low === 'win' ||
+    low === 'super'
+  ) {
+    return 'meta';
+  }
+  return null;
+}
+
+function normalizeKeyToken(rawToken: string): string {
+  const low = rawToken.trim().toLowerCase();
+  if (!low || low === 'none') return '';
+  if (/^(?:numpad|keypad|num)(\d)$/.test(low)) {
+    return `n${low.slice(-1)}`;
+  }
+  if (/^(?:小键盘|숫자패드)(\d)$/.test(low)) {
+    return `n${low.slice(-1)}`;
+  }
+  if (/^alpha(\d)$/.test(low)) {
+    return low.slice(5);
+  }
+  if (low === '右键' || low === '우클릭' || low === 'rmb' || low === 'mouse1') {
+    return 'rightmousebutton';
+  }
+  if (low === '左键' || low === '좌클릭' || low === 'lmb' || low === 'mouse0') {
+    return 'leftmousebutton';
+  }
+  if (low === '中键' || low === '휠클릭' || low === 'mmb' || low === 'mouse2') {
+    return 'middlemousebutton';
+  }
+  if (low === 'escape') return 'esc';
+  if (low === 'return') return 'enter';
+  if (low === 'del') return 'delete';
+  if (low === 'ins') return 'insert';
+  if (low === 'pgup') return 'pageup';
+  if (low === 'pgdn' || low === 'pgdown') return 'pagedown';
+  return low;
+}
+
 /**
- * Normalizes keyboard shortcut strings from key.txt and VTube Studio `.vtube.json`
- * (e.g. `LeftControl+F1`, `Ctrl + F1`, `Alt+Numpad1`) into a canonical comparison key.
+ * Normalizes keyboard shortcut strings from key description files and VTube Studio
+ * `.vtube.json` (e.g. `LeftControl+F1`, `Ctrl + Shift - Numpad1`, `Ctrl & F10`, `Cmd+A`)
+ * into a canonical comparison key.
  */
 export function normalizeHotkeySpec(raw: string): string {
   if (!raw) return '';
-  const halfWidth = raw
-    .replace(/＋/g, '+')
+  const cleaned = raw
+    .replace(/^[[\](（）【】]+|[[\](（）【】]+$/g, '')
+    .replace(/[＋&]/g, '+')
     .replace(/\s+/g, '')
     .trim();
-  if (!halfWidth) return '';
+  if (!cleaned) return '';
 
-  const parts = halfWidth.split('+').filter(Boolean);
+  const parts = cleaned.split(/[+-]/).filter(Boolean);
   const modifiers: string[] = [];
   const keys: string[] = [];
 
   for (const part of parts) {
     const low = part.toLowerCase();
-    if (low === 'ctrl' || low === 'control' || low === 'leftcontrol' || low === 'rightcontrol' || low === 'lctrl' || low === 'rctrl') {
-      if (!modifiers.includes('ctrl')) modifiers.push('ctrl');
-    } else if (low === 'alt' || low === 'leftalt' || low === 'rightalt' || low === 'lalt' || low === 'ralt') {
-      if (!modifiers.includes('alt')) modifiers.push('alt');
-    } else if (low === 'shift' || low === 'leftshift' || low === 'rightshift' || low === 'lshift' || low === 'rshift') {
-      if (!modifiers.includes('shift')) modifiers.push('shift');
-    } else if (/^numpad(\d)$/.test(low)) {
-      keys.push(`n${low.slice(6)}`);
-    } else if (/^keypad(\d)$/.test(low)) {
-      keys.push(`n${low.slice(6)}`);
-    } else if (/^alpha(\d)$/.test(low)) {
-      keys.push(low.slice(5));
-    } else if (/^num(\d)$/.test(low)) {
-      keys.push(`n${low.slice(3)}`);
+    if (low === 'none') continue;
+    const mod = normalizeModifierToken(low);
+    if (mod) {
+      if (!modifiers.includes(mod)) modifiers.push(mod);
     } else {
-      keys.push(low);
+      const normKey = normalizeKeyToken(part);
+      if (normKey) keys.push(normKey);
     }
   }
 
+  if (keys.length === 0 && modifiers.length === 0) return '';
   modifiers.sort();
   return [...modifiers, ...keys].join('+');
 }
@@ -417,145 +880,591 @@ export function formatHotkeyDisplay(normalized: string): string {
       if (tok === 'ctrl') return 'Ctrl';
       if (tok === 'alt') return 'Alt';
       if (tok === 'shift') return 'Shift';
+      if (tok === 'meta') return 'Meta';
+      if (tok === 'rightmousebutton') return 'RightMouseButton';
+      if (tok === 'leftmousebutton') return 'LeftMouseButton';
+      if (tok === 'middlemousebutton') return 'MiddleMouseButton';
       return tok.toUpperCase();
     })
     .join('+');
 }
 
-function extractBaseKeyToken(normalizedHotkey: string): string {
+function splitModifiersAndBaseKey(normalizedHotkey: string): {
+  modifiers: string[];
+  baseKey: string;
+} {
   const parts = normalizedHotkey.split('+').filter(Boolean);
-  const nonMod = parts.filter((p) => p !== 'ctrl' && p !== 'alt' && p !== 'shift');
-  return (nonMod[nonMod.length - 1] ?? parts[parts.length - 1] ?? '').toUpperCase();
+  const modifiers: string[] = [];
+  const nonMod: string[] = [];
+  for (const p of parts) {
+    if (p === 'ctrl' || p === 'alt' || p === 'shift' || p === 'meta') {
+      modifiers.push(p);
+    } else {
+      nonMod.push(p);
+    }
+  }
+  modifiers.sort();
+  return {
+    modifiers,
+    baseKey: (nonMod[nonMod.length - 1] ?? parts[parts.length - 1] ?? '').toLowerCase(),
+  };
+}
+
+function extractBaseKeyToken(normalizedHotkey: string): string {
+  return splitModifiersAndBaseKey(normalizedHotkey).baseKey.toUpperCase();
 }
 
 /**
- * Decodes external or in-zip `key.txt` bytes safely across UTF-8 (with BOM),
- * GB18030/GBK, EUC-KR, and Shift-JIS.
+ * Expands equivalent base key tokens for universal cross-matching:
+ * - `0`..`9` <-> `n0`..`n9` <-> `alpha0`..`alpha9`
+ * - `rightmousebutton` <-> `rt` <-> `右键`
+ * - `leftmousebutton` <-> `lt` <-> `左键`
+ * - `middlemousebutton` <-> `mt` <-> `中键`
+ */
+export function expandEquivalentBaseKeys(baseKeyRaw: string): string[] {
+  const low = baseKeyRaw.trim().toLowerCase();
+  if (!low) return [];
+
+  const digitMatch = low.match(/^(?:n|alpha|numpad|keypad|num|小键盘|숫자패드)?(\d)$/);
+  if (digitMatch) {
+    const d = digitMatch[1];
+    return Array.from(new Set([low, d, `n${d}`, `alpha${d}`]));
+  }
+  if (low === 'rightmousebutton' || low === 'rt' || low === '右键' || low === '우클릭') {
+    return Array.from(new Set([low, 'rightmousebutton', 'rt', '右键']));
+  }
+  if (low === 'leftmousebutton' || low === 'lt' || low === '左键' || low === '좌클릭') {
+    return Array.from(new Set([low, 'leftmousebutton', 'lt', '左键']));
+  }
+  if (low === 'middlemousebutton' || low === 'mt' || low === '中键' || low === '휠클릭') {
+    return Array.from(new Set([low, 'middlemousebutton', 'mt', '中键']));
+  }
+  return [low];
+}
+
+/**
+ * Expands a normalized hotkey into all Stage-2 equivalent combinations while preserving modifiers.
+ */
+export function expandEquivalentHotkeys(normalizedHotkey: string): string[] {
+  if (!normalizedHotkey) return [];
+  const { modifiers, baseKey } = splitModifiersAndBaseKey(normalizedHotkey);
+  if (!baseKey) return [normalizedHotkey];
+  const prefix = modifiers.length > 0 ? `${modifiers.join('+')}+` : '';
+  const equivBases = expandEquivalentBaseKeys(baseKey);
+  return Array.from(new Set([normalizedHotkey, ...equivBases.map((b) => `${prefix}${b}`)]));
+}
+
+const DOMAIN_BONUS_PATTERNS: Record<string, RegExp> = {
+  'euc-kr':
+    /(?:표정|기쁨|슬픔|화남|놀람|수줍|볼\s*붉|눈물|머리|고양이|토끼|꼬리|날개|의상|겉옷|소품|켜기|끄기|전환|숨기기|표시|단축키|안경|모자|기본|손짓|윙크|리본|이펙트|헤일로)/g,
+  gb18030:
+    /(?:开关|关闭|打开|切换|隐藏|显示|脸红|害羞|开心|微笑|生气|哭泣|流泪|星星眼|爱心眼|长发|短发|外套|衣服|帽|猫耳|兔耳|尾巴|翅膀|光环|水印|按键|快捷键|说明|正常|默认|表情|动作|道具|手势|小键盘|眼镜)/g,
+  big5:
+    /(?:開關|關閉|打開|切換|隱藏|顯示|臉紅|害羞|開心|微笑|生氣|哭泣|流淚|長髮|短髮|髮飾|眼鏡|貓耳|翅膀|光環|遊戲機|電話|按鍵|快捷鍵|說明|表情|動作|手勢)/g,
+  'shift-jis':
+    /(?:オン|オフ|切替|表示|非表示|赤面|照れ|笑顔|怒り|悲しみ|驚き|長髪|短髪|上着|衣装|眼鏡|メガネ|リボン|ウインク|ハイライト|涙目|尻尾|猫耳|通常|キー|表情)/g,
+};
+
+function scoreDecodedKeyTxt(decoded: string, encoding: string): number {
+  let score = 0;
+  let nonAsciiCount = 0;
+  let cjkOrKanaOrHangul = 0;
+
+  for (let i = 0; i < decoded.length; i++) {
+    const c = decoded.charCodeAt(i);
+    if (c === 0xfffd) {
+      score -= 120;
+    } else if (c === 0x09 || c === 0x0a || c === 0x0d || (c >= 0x20 && c <= 0x7e)) {
+      score += 1;
+    } else if (c < 0x20 || (c >= 0x7f && c <= 0x9f)) {
+      score -= 50;
+    } else {
+      nonAsciiCount += 1;
+      if (c >= 0x3040 && c <= 0x30ff) {
+        // Hiragana & Katakana
+        score += 5;
+        cjkOrKanaOrHangul += 1;
+      } else if (c >= 0x4e00 && c <= 0x9fff) {
+        score += 3;
+        cjkOrKanaOrHangul += 1;
+      } else if (c >= 0xac00 && c <= 0xd7a3) {
+        score += 3;
+        cjkOrKanaOrHangul += 1;
+      } else if ((c >= 0x3000 && c <= 0x303f) || (c >= 0xff01 && c <= 0xff5e)) {
+        // Fullwidth punctuation (e.g. ！ ？ ： 【 】)
+        score += 2;
+      } else if ((c >= 0x2600 && c <= 0x27bf) || (c >= 0xd800 && c <= 0xdfff)) {
+        // Expressive symbols & emoji surrogate pairs
+        score += 2;
+      } else if (c >= 0xff61 && c <= 0xff9f) {
+        // Halfwidth katakana (classic GBK/EUC-KR decoded as Shift-JIS mojibake)
+        score -= 14;
+      } else if (c >= 0x2500 && c <= 0x259f) {
+        // Box drawing mojibake artifact
+        score -= 8;
+      } else {
+        score -= 3;
+      }
+    }
+  }
+
+  // Script-specific domain vocabulary bonus resolves GB18030 vs EUC-KR vs Big5 vs Shift-JIS overlaps
+  const domainRe = DOMAIN_BONUS_PATTERNS[encoding];
+  if (domainRe) {
+    const matches = decoded.match(domainRe);
+    if (matches) {
+      score += matches.length * 18;
+    }
+  } else if (encoding === 'utf-8') {
+    for (const re of Object.values(DOMAIN_BONUS_PATTERNS)) {
+      const matches = decoded.match(re);
+      if (matches) score += matches.length * 18;
+    }
+    if (nonAsciiCount === 0 || cjkOrKanaOrHangul > 0) {
+      score += 12;
+    }
+  }
+
+  if (/(?:ctrl|alt|shift|f1[0-2]|f[1-9]|numpad)/i.test(decoded)) {
+    score += 4;
+  }
+
+  return score;
+}
+
+function detectBomlessUtf16(bytes: Uint8Array): 'utf-16le' | 'utf-16be' | null {
+  if (bytes.byteLength < 4) return null;
+  const sampleLen = Math.min(bytes.byteLength, 512) & ~1;
+  const pairCount = sampleLen / 2;
+  if (pairCount < 2) return null;
+
+  let evenNulls = 0;
+  let oddNulls = 0;
+  for (let i = 0; i < sampleLen; i += 2) {
+    if (bytes[i] === 0) evenNulls += 1;
+    if (bytes[i + 1] === 0) oddNulls += 1;
+  }
+
+  if (oddNulls >= 2 && oddNulls / pairCount >= 0.2 && oddNulls > evenNulls * 2) {
+    return 'utf-16le';
+  }
+  if (evenNulls >= 2 && evenNulls / pairCount >= 0.2 && evenNulls > oddNulls * 2) {
+    return 'utf-16be';
+  }
+  return null;
+}
+
+/**
+ * Universal encoding auto-decoder for shortcut description files:
+ * 1) UTF-16LE BOM, UTF-16BE BOM, and BOM-less UTF-16 null-byte pattern first
+ * 2) Score-based selection across UTF-8, GB18030, EUC-KR, Shift-JIS, and Big5
  */
 export function decodeKeyTxtBytes(bytes: Uint8Array): string {
   if (!bytes || bytes.byteLength === 0) return '';
-  // UTF-8 BOM or valid UTF-8
-  try {
-    const utf8 = stripBom(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
-    return utf8;
-  } catch {
-    // Try legacy CJK encodings
+
+  // 1) Explicit UTF-16 BOMs
+  if (bytes.byteLength >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) {
+    const evenSlice = bytes.byteLength % 2 === 0 ? bytes : bytes.subarray(0, bytes.byteLength - 1);
+    return stripBom(new TextDecoder('utf-16le').decode(evenSlice));
+  }
+  if (bytes.byteLength >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
+    const evenSlice = bytes.byteLength % 2 === 0 ? bytes : bytes.subarray(0, bytes.byteLength - 1);
+    return stripBom(new TextDecoder('utf-16be').decode(evenSlice));
   }
 
+  // 2) BOM-less UTF-16 null-byte pattern detection
+  const bomlessUtf16 = detectBomlessUtf16(bytes);
+  if (bomlessUtf16) {
+    try {
+      const evenSlice = bytes.byteLength % 2 === 0 ? bytes : bytes.subarray(0, bytes.byteLength - 1);
+      const decoded = stripBom(new TextDecoder(bomlessUtf16, { fatal: true }).decode(evenSlice));
+      if (decoded.trim().length > 0) {
+        return decoded;
+      }
+    } catch {
+      // Continue to byte-oriented encodings
+    }
+  }
+
+  // 3) Explicit UTF-8 BOM or pure ASCII fast path
+  const hasUtf8Bom =
+    bytes.byteLength >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf;
+  let isPureAscii = true;
+  for (let i = 0; i < bytes.byteLength; i++) {
+    if (bytes[i] >= 0x80) {
+      isPureAscii = false;
+      break;
+    }
+  }
+  if (hasUtf8Bom || isPureAscii) {
+    try {
+      return stripBom(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+    } catch {
+      // Fall through to scored candidates
+    }
+  }
+
+  // 4) Compare text validity scores across UTF-8, GB18030, EUC-KR, Shift-JIS, Big5
+  const encodings = ['utf-8', 'gb18030', 'euc-kr', 'shift-jis', 'big5'] as const;
   let bestText = '';
   let bestScore = -Infinity;
-  for (const enc of ['gb18030', 'euc-kr', 'shift-jis'] as const) {
+
+  for (const enc of encodings) {
     try {
       const decoded = stripBom(new TextDecoder(enc, { fatal: true }).decode(bytes));
-      let score = 0;
-      for (let i = 0; i < decoded.length; i++) {
-        const c = decoded.charCodeAt(i);
-        if (c === 0xfffd) {
-          score -= 100;
-        } else if ((c >= 0x4e00 && c <= 0x9fff) || (c >= 0xac00 && c <= 0xd7a3) || (c >= 0x3040 && c <= 0x30ff)) {
-          score += 3;
-        } else if (c >= 0x20 && c <= 0x7e) {
-          score += 1;
-        } else if (c >= 0xff61 && c <= 0xff9f) {
-          score -= 6;
-        }
-      }
+      const score = scoreDecodedKeyTxt(decoded, enc);
       if (score > bestScore) {
         bestScore = score;
         bestText = decoded;
       }
     } catch {
-      // Encoding rejected
+      // Encoding rejected bytes
     }
   }
+
   return bestText || stripBom(new TextDecoder('utf-8').decode(bytes));
 }
 
-const MODIFIER_COMBO_RE =
-  /^((?:(?:ctrl|control|alt|shift)\s*\+\s*)+(?:f1[0-2]|f[1-9]|numpad\d|keypad\d|num\d|n\d|[a-z0-9]))(?:\s*[:=：\-—·]?\s*|\s+)(.+)$/i;
+const MODIFIER_WORD_PATTERN =
+  '(?:leftcontrol|rightcontrol|control|lctrl|rctrl|ctrl|leftalt|rightalt|lalt|ralt|alt|leftshift|rightshift|lshift|rshift|shift|leftcommand|rightcommand|command|cmd|leftmeta|rightmeta|meta|win|super)';
 
-const SINGLE_KEY_LINE_RE =
-  /^(f1[0-2]|f[1-9]|numpad\d|keypad\d|num\d|n\d|lt|rt|[a-z]|[0-9])(?:\s*[:=：\-—·]\s*|\s+)(.+)$/i;
+// Longest token first so `Ctrl+F10` never truncates to `Ctrl+F1` and `Ctrl+F！` still matches `Ctrl+F`
+const KEY_TOKEN_ORDERED_PATTERN =
+  '(?:f1[0-2]|f[1-9]|numpad\\d|keypad\\d|num\\d|n\\d|小键盘\\d|숫자패드\\d|alpha\\d|rightmousebutton|leftmousebutton|middlemousebutton|space|tab|enter|esc|backspace|insert|delete|home|end|pageup|pagedown|up|down|left|right|lt|rt|右键|左键|中键|[a-z0-9])';
 
-const REVERSED_KEY_LINE_RE =
-  /^(.+?)\s*(?:[:=：\-—·]\s*|\s+)((?:(?:ctrl|control|alt|shift)\s*\+\s*)+(?:f1[0-2]|f[1-9]|numpad\d|keypad\d|num\d|n\d|[a-z0-9])|f1[0-2]|f[1-9]|numpad\d|n\d)$/i;
+const MOD_COMBO_PATTERN = `(?:${MODIFIER_WORD_PATTERN}\\s*[+＋&\\-]\\s*)+${KEY_TOKEN_ORDERED_PATTERN}(?![a-z0-9])`;
+
+// Global anchor regex for single-line concatenated formats like `Ctrl+1...Ctrl+2...Ctrl+F10...Ctrl+F！`
+const GLOBAL_MOD_ANCHOR_RE = new RegExp(
+  `(?<![a-z0-9])(?:\\[\\s*(${MOD_COMBO_PATTERN})\\s*\\]|【\\s*(${MOD_COMBO_PATTERN})\\s*】|\\(\\s*(${MOD_COMBO_PATTERN})\\s*\\)|（\\s*(${MOD_COMBO_PATTERN})\\s*）|(${MOD_COMBO_PATTERN}))`,
+  'gi'
+);
+
+const STANDALONE_HOTKEY_RE = new RegExp(
+  `^(?:\\[\\s*|【\\s*|\\(\\s*|（\\s*)?(${MOD_COMBO_PATTERN}|${KEY_TOKEN_ORDERED_PATTERN})(?:\\s*\\]|\\s*】|\\s*\\)|\\s*）)?$`,
+  'i'
+);
+
+const BRACKETED_HOTKEY_LINE_RE = new RegExp(
+  `^(?:\\[\\s*(${MOD_COMBO_PATTERN}|${KEY_TOKEN_ORDERED_PATTERN})\\s*\\]|【\\s*(${MOD_COMBO_PATTERN}|${KEY_TOKEN_ORDERED_PATTERN})\\s*】|\\(\\s*(${MOD_COMBO_PATTERN}|${KEY_TOKEN_ORDERED_PATTERN})\\s*\\)|（\\s*(${MOD_COMBO_PATTERN}|${KEY_TOKEN_ORDERED_PATTERN})\\s*）)(?:\\s*[:=：\\-—·→>]+\\s*|\\s*)(.+)$`,
+  'i'
+);
+
+const MODIFIER_COMBO_LINE_RE = new RegExp(
+  `^(${MOD_COMBO_PATTERN})(?:\\s*[:=：\\-—·→>]+\\s*|\\s+|$)(.+)$`,
+  'i'
+);
+
+const MODIFIER_COMBO_TIGHT_LINE_RE = new RegExp(
+  `^(${MOD_COMBO_PATTERN})([^a-z0-9+＋&\\-\\s].*)$`,
+  'i'
+);
+
+const SINGLE_KEY_DELIMITED_LINE_RE = new RegExp(
+  `^(${KEY_TOKEN_ORDERED_PATTERN})(?:\\s*[:=：\\-—·→>]+\\s*|\\s+)(.+)$`,
+  'i'
+);
+
+// Tight non-spaced single key followed directly by non-ASCII/CJK or expressive symbol (e.g. `F1脸红`, `E外套`, `Q！`)
+const SINGLE_KEY_TIGHT_LINE_RE = new RegExp(
+  `^(${KEY_TOKEN_ORDERED_PATTERN})([^\\x00-\\x7f!?:;=\\-\\s]|[!！?？♥❤♡★☆⭐✨💢💧💦🎵🎶].*)$`,
+  'iu'
+);
+
+const SINGLE_KEY_TIGHT_CJK_RE = new RegExp(
+  `^(${KEY_TOKEN_ORDERED_PATTERN})((?:[^\\x00-\\x7f]|[!！?？♥❤♡★☆]).*)$`,
+  'i'
+);
+
+const REVERSED_MOD_OR_SPECIAL_KEY_PATTERN =
+  `(?:${MOD_COMBO_PATTERN}|f1[0-2]|f[1-9]|numpad\\d|keypad\\d|num\\d|n\\d|小键盘\\d|숫자패드\\d|alpha\\d|rightmousebutton|leftmousebutton|middlemousebutton|space|tab|enter|esc|backspace|insert|delete|home|end|pageup|pagedown|lt|rt|右键|左键|中键)`;
+
+const REVERSED_LINE_RE = new RegExp(
+  `^(.+?)\\s*(?:[:=：\\-—·→>]+\\s*|\\s+)(?:\\[\\s*(${REVERSED_MOD_OR_SPECIAL_KEY_PATTERN}|[a-z0-9])\\s*\\]|【\\s*(${REVERSED_MOD_OR_SPECIAL_KEY_PATTERN}|[a-z0-9])\\s*】|\\(\\s*(${REVERSED_MOD_OR_SPECIAL_KEY_PATTERN}|[a-z0-9])\\s*\\)|（\\s*(${REVERSED_MOD_OR_SPECIAL_KEY_PATTERN}|[a-z0-9])\\s*）|(${REVERSED_MOD_OR_SPECIAL_KEY_PATTERN}))$`,
+  'i'
+);
+
+const REVERSED_DELIMITED_SINGLE_KEY_RE = new RegExp(
+  `^(.+?)\\s*[:=：\\-—·→>]+\\s*(${KEY_TOKEN_ORDERED_PATTERN})$`,
+  'i'
+);
+
+const LIST_PREFIX_RE = /^(?:(?:\d{1,3}|[①-⑳])\s*[.)、）]\s*|[•·*▪▸►]\s*|-\s+)/;
+
+const PURE_DIVIDER_RE = /^[=\-*_~─━═—·•\s|｜]+$/;
+const STANDALONE_SECTION_HEADER_RE = /^(?:[[【][^\]】]+[\]】]|#{1,6}\s+.+)$/;
+
+function cleanParsedDescription(raw: string): string {
+  return raw
+    .replace(/^[:=：\-—·→>\s]+/, '')
+    .replace(/[\s,;；|｜]+$/, '')
+    .trim();
+}
+
+function isValidParsedDescription(desc: string): boolean {
+  if (!desc) return false;
+  // Reject pure separator / numeric-only noise, while preserving `!`, `！`, `?`, `♥`, `★`, emojis
+  if (/^[\d\s+\-=:：·—_|｜,;；.]+$/.test(desc)) return false;
+  return true;
+}
+
+function parseSingleSegmentPair(segment: string): { rawHotkey: string; rawDesc: string } | null {
+  const cleaned = segment
+    .replace(/＋/g, '+')
+    .replace(/　/g, ' ')
+    .trim();
+  if (!cleaned || cleaned.length < 2) return null;
+  if (PURE_DIVIDER_RE.test(cleaned)) return null;
+  if (cleaned.startsWith('//')) return null;
+
+  // Strip optional bullet/number prefix when the remainder still represents a hotkey entry
+  const tryCandidates = [cleaned];
+  const strippedList = cleaned.replace(LIST_PREFIX_RE, '').trim();
+  if (strippedList && strippedList !== cleaned && strippedList.length >= 2) {
+    tryCandidates.unshift(strippedList);
+  }
+
+  for (const cand of tryCandidates) {
+    // Skip standalone section header `[Expressions]` or `# Section` with no hotkey mapping
+    if (STANDALONE_SECTION_HEADER_RE.test(cand) && !BRACKETED_HOTKEY_LINE_RE.test(cand)) {
+      continue;
+    }
+
+    // 1) Bracketed hotkey prefix: `[Ctrl+F1] 脸红`, `【F1】 害羞`
+    const bracketMatch = cand.match(BRACKETED_HOTKEY_LINE_RE);
+    if (bracketMatch) {
+      const hk = (bracketMatch[1] || bracketMatch[2] || bracketMatch[3] || bracketMatch[4] || '').trim();
+      const desc = cleanParsedDescription(bracketMatch[5] || '');
+      if (hk && isValidParsedDescription(desc)) {
+        return { rawHotkey: hk, rawDesc: desc };
+      }
+    }
+
+    // 2) Modifier combo with delimiter/space: `Ctrl+F1 脸红`, `Ctrl+Shift+1: 外套`
+    const modMatch = cand.match(MODIFIER_COMBO_LINE_RE);
+    if (modMatch) {
+      const hk = modMatch[1].trim();
+      const desc = cleanParsedDescription(modMatch[2] || '');
+      if (hk && isValidParsedDescription(desc)) {
+        return { rawHotkey: hk, rawDesc: desc };
+      }
+    }
+
+    // 3) Tight modifier combo glued directly to CJK/symbol: `Ctrl+F1脸红`, `Ctrl+F！`
+    const modTightMatch = cand.match(MODIFIER_COMBO_TIGHT_LINE_RE);
+    if (modTightMatch) {
+      const hk = modTightMatch[1].trim();
+      const desc = cleanParsedDescription(modTightMatch[2] || '');
+      if (hk && isValidParsedDescription(desc)) {
+        return { rawHotkey: hk, rawDesc: desc };
+      }
+    }
+
+    // 4) Single key with space/delimiter: `F10 - 眼镜`, `E: 外套`, `N1 害羞`
+    const singleDelimMatch = cand.match(SINGLE_KEY_DELIMITED_LINE_RE);
+    if (singleDelimMatch) {
+      const hk = singleDelimMatch[1].trim();
+      const desc = cleanParsedDescription(singleDelimMatch[2] || '');
+      if (hk && isValidParsedDescription(desc)) {
+        return { rawHotkey: hk, rawDesc: desc };
+      }
+    }
+
+    // 5) Tight non-spaced single key glued to CJK/symbol: `F1脸红`, `E外套`, `Q！`
+    const singleTightMatch = cand.match(SINGLE_KEY_TIGHT_CJK_RE) || cand.match(SINGLE_KEY_TIGHT_LINE_RE);
+    if (singleTightMatch) {
+      const hk = singleTightMatch[1].trim();
+      const desc = cleanParsedDescription(singleTightMatch[2] || '');
+      if (hk && isValidParsedDescription(desc)) {
+        return { rawHotkey: hk, rawDesc: desc };
+      }
+    }
+
+    // 6) Reversed format: `설명: Ctrl+F1`, `볼 붉히기 [F1]`, `겉옷: E`
+    const revMatch = cand.match(REVERSED_LINE_RE);
+    if (revMatch) {
+      const desc = cleanParsedDescription(revMatch[1] || '');
+      const hk = (revMatch[2] || revMatch[3] || revMatch[4] || revMatch[5] || revMatch[6] || '').trim();
+      if (hk && isValidParsedDescription(desc)) {
+        return { rawHotkey: hk, rawDesc: desc };
+      }
+    }
+
+    const revSingleMatch = cand.match(REVERSED_DELIMITED_SINGLE_KEY_RE);
+    if (revSingleMatch) {
+      const desc = cleanParsedDescription(revSingleMatch[1] || '');
+      const hk = revSingleMatch[2].trim();
+      if (hk && isValidParsedDescription(desc)) {
+        return { rawHotkey: hk, rawDesc: desc };
+      }
+    }
+  }
+
+  return null;
+}
+
+function extractGlobalModifierAnchorPairs(line: string): Array<{ rawHotkey: string; rawDesc: string }> {
+  const matches: Array<{ start: number; end: number; hotkey: string }> = [];
+  GLOBAL_MOD_ANCHOR_RE.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = GLOBAL_MOD_ANCHOR_RE.exec(line)) !== null) {
+    const hotkey = (m[1] || m[2] || m[3] || m[4] || m[5] || '').trim();
+    if (!hotkey) continue;
+    matches.push({
+      start: m.index,
+      end: m.index + m[0].length,
+      hotkey,
+    });
+  }
+  if (matches.length < 2) return [];
+
+  const out: Array<{ rawHotkey: string; rawDesc: string }> = [];
+  for (let i = 0; i < matches.length; i++) {
+    const cur = matches[i];
+    const nextStart = i + 1 < matches.length ? matches[i + 1].start : line.length;
+    const rawSlice = line.slice(cur.end, nextStart);
+    const cleanedDesc = cleanParsedDescription(rawSlice);
+    if (isValidParsedDescription(cleanedDesc)) {
+      out.push({ rawHotkey: cur.hotkey, rawDesc: cleanedDesc });
+    }
+  }
+  return out;
+}
+
+function splitMultiColumnLine(line: string, isCsv: boolean): string[] {
+  const hasExplicitColDelim = /[\t|｜;；]|\s{2,}/.test(line);
+  if (!hasExplicitColDelim) {
+    if (isCsv && line.includes(',')) {
+      const csvParts = line
+        .split(',')
+        .map((c) => c.trim().replace(/^["']|["']$/g, '').trim())
+        .filter(Boolean);
+      if (csvParts.length >= 2 && STANDALONE_HOTKEY_RE.test(csvParts[0])) {
+        return [`${csvParts[0]} ${csvParts[1]}`];
+      }
+      if (csvParts.length >= 2 && STANDALONE_HOTKEY_RE.test(csvParts[1])) {
+        return [`${csvParts[1]} ${csvParts[0]}`];
+      }
+    }
+    return [line];
+  }
+
+  const cells = line
+    .split(/(?:\t+|[|｜;；]+|\s{2,})/)
+    .map((c) => c.trim())
+    .filter(Boolean);
+  if (cells.length <= 1) return [line];
+
+  const segments: string[] = [];
+  for (let i = 0; i < cells.length; i++) {
+    const cell = cells[i];
+    const nextCell = cells[i + 1];
+    // Pair tabular `KEY \t DESCRIPTION` or `KEY    DESCRIPTION` columns
+    if (
+      nextCell &&
+      STANDALONE_HOTKEY_RE.test(cell) &&
+      !STANDALONE_HOTKEY_RE.test(nextCell) &&
+      !parseSingleSegmentPair(nextCell)
+    ) {
+      segments.push(`${cell} ${nextCell}`);
+      i += 1;
+      continue;
+    }
+    // Pair reversed tabular `DESCRIPTION \t KEY` columns
+    if (
+      nextCell &&
+      !STANDALONE_HOTKEY_RE.test(cell) &&
+      !parseSingleSegmentPair(cell) &&
+      STANDALONE_HOTKEY_RE.test(nextCell)
+    ) {
+      segments.push(`${nextCell} ${cell}`);
+      i += 1;
+      continue;
+    }
+    segments.push(cell);
+  }
+  return segments;
+}
 
 /**
- * Parses shortcut explanation files like `key.txt`:
- * - `Ctrl+F1脸红`
- * - `Ctrl+F1 脸红`
- * - `Alt+1: 外套关闭`
- * - `F10 - 眼镜`
- * - `N1 害羞`
- * - `脸红: Ctrl+F1`
+ * Universal parser for shortcut explanation files across diverse Live2D / VTS formats:
+ * - Single-line concatenated (`Ctrl+1脸红Ctrl+2开心...Ctrl+F10眼镜Ctrl+F！`)
+ * - Multi-column tabular rows (tabs, multiple spaces, semicolons, pipes, CSV)
+ * - Bracketed hotkeys (`[Ctrl+F1]`, `【F1】`), numbered/bulleted lists (`1.`, `1)`)
+ * - Tight non-spaced notation (`F1脸红`, `E外套`), reversed notation (`설명: Ctrl+F1`)
+ * - Pure symbol / emoji descriptions (`！`, `?`, `♥`, `★`, emojis)
  */
 export function parseGimmickKeyTxt(rawText: string, sourceFile?: string): GimmickKeyTxtEntry[] {
   if (!rawText) return [];
+  const isCsv = Boolean(sourceFile && sourceFile.toLowerCase().endsWith('.csv'));
   const lines = stripBom(rawText).replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
   const entries: GimmickKeyTxtEntry[] = [];
   const seen = new Set<string>();
 
-  for (const rawLine of lines) {
-    const line = rawLine
-      .replace(/＋/g, '+')
-      .replace(/　/g, ' ')
-      .replace(/^[•·*]\s*/, '')
-      .trim();
-    if (!line || line.length < 2) continue;
-    if (/^(?:\/\/|#|===|---|\[)/.test(line)) continue;
-
-    let rawHotkey = '';
-    let rawDesc = '';
-
-    const modMatch = line.match(MODIFIER_COMBO_RE);
-    if (modMatch) {
-      rawHotkey = modMatch[1].trim();
-      rawDesc = modMatch[2].trim();
-    } else {
-      const singleMatch = line.match(SINGLE_KEY_LINE_RE);
-      if (singleMatch) {
-        rawHotkey = singleMatch[1].trim();
-        rawDesc = singleMatch[2].trim();
-      } else {
-        const revMatch = line.match(REVERSED_KEY_LINE_RE);
-        if (revMatch) {
-          rawDesc = revMatch[1].trim();
-          rawHotkey = revMatch[2].trim();
-        }
-      }
-    }
-
-    if (!rawHotkey || !rawDesc) continue;
-    // Strip leading punctuation left from tight concatenations like `Ctrl+F1:脸红`
-    rawDesc = rawDesc.replace(/^[:=：\-—·\s]+/, '').trim();
-    if (!rawDesc || /^[\d\s+\-=:]+$/.test(rawDesc)) continue;
-
+  const pushPair = (rawHotkey: string, rawDesc: string) => {
+    const cleanedDesc = cleanParsedDescription(rawDesc);
+    if (!isValidParsedDescription(cleanedDesc)) return;
     const normalizedHotkey = normalizeHotkeySpec(rawHotkey);
-    if (!normalizedHotkey) continue;
+    if (!normalizedHotkey) return;
 
-    const dedupKey = `${normalizedHotkey}|${rawDesc.toLowerCase()}`;
-    if (seen.has(dedupKey)) continue;
+    const dedupKey = `${normalizedHotkey}|${cleanedDesc.toLowerCase()}`;
+    if (seen.has(dedupKey)) return;
     seen.add(dedupKey);
 
     const hotkey = formatHotkeyDisplay(normalizedHotkey);
     const rawKeyToken = extractBaseKeyToken(normalizedHotkey);
-    const koreanLabel = translateGimmickLabelOffline(rawDesc) || rawDesc;
+    const koreanLabel = translateGimmickLabelOffline(cleanedDesc) || cleanedDesc;
 
     entries.push({
       hotkey,
       normalizedHotkey,
       rawKeyToken,
-      rawDescription: rawDesc,
+      rawDescription: cleanedDesc,
       koreanLabel,
       ...(sourceFile ? { sourceFile } : {}),
     });
+  };
+
+  for (const rawLine of lines) {
+    const line = rawLine.replace(/＋/g, '+').replace(/　/g, ' ').trim();
+    if (!line || line.length < 2) continue;
+    if (PURE_DIVIDER_RE.test(line) || line.startsWith('//')) continue;
+
+    // First try global modifier-combo anchor tokenizer for concatenated / multi-entry lines
+    const globalPairs = extractGlobalModifierAnchorPairs(line);
+    if (globalPairs.length >= 2) {
+      for (const pair of globalPairs) {
+        pushPair(pair.rawHotkey, pair.rawDesc);
+      }
+      continue;
+    }
+
+    // Otherwise split multi-column rows (tabs, pipes, semicolons, multi-spaces, CSV) and parse each segment
+    const segments = splitMultiColumnLine(line, isCsv);
+    for (const seg of segments) {
+      const segGlobal = extractGlobalModifierAnchorPairs(seg);
+      if (segGlobal.length >= 2) {
+        for (const pair of segGlobal) {
+          pushPair(pair.rawHotkey, pair.rawDesc);
+        }
+        continue;
+      }
+      const parsed = parseSingleSegmentPair(seg);
+      if (parsed) {
+        pushPair(parsed.rawHotkey, parsed.rawDesc);
+      }
+    }
   }
 
   return entries;
 }
 
+const KEY_DOC_EXT_RE = /\.(txt|md|csv|ini)$/i;
+
 /**
- * Auto-discovers shortcut description `*.txt` files bundled inside a Live2D ZIP archive.
+ * Auto-discovers shortcut description files (`.txt`, `.md`, `.csv`, `.ini`) bundled inside
+ * a Live2D ZIP archive while excluding license and changelog files.
+ * Non-`.txt` files require at least 2 parsed shortcut entries to avoid false positives.
  */
 export function extractKeyTxtEntriesFromZipFiles(
   files: Map<string, Uint8Array>,
@@ -563,9 +1472,9 @@ export function extractKeyTxtEntriesFromZipFiles(
   allowArchiveWide = true
 ): { detectedFiles: string[]; entries: GimmickKeyTxtEntry[] } {
   const folderPrefix = baseDir ? `${baseDir.toLowerCase()}/` : '';
-  const txtPaths = Array.from(files.keys()).filter((p) => {
+  const docPaths = Array.from(files.keys()).filter((p) => {
     const lower = p.toLowerCase();
-    if (!lower.endsWith('.txt')) return false;
+    if (!KEY_DOC_EXT_RE.test(lower)) return false;
     if (lower.includes('license') || lower.includes('copying') || lower.includes('changelog')) {
       return false;
     }
@@ -577,27 +1486,31 @@ export function extractKeyTxtEntriesFromZipFiles(
   });
 
   // Prioritize files whose name suggests hotkey/key documentation
-  const scoreTxtPath = (p: string): number => {
+  const scoreDocPath = (p: string): number => {
     const base = (p.split('/').pop() || p).toLowerCase();
     let score = 0;
     if (folderPrefix && p.toLowerCase().startsWith(folderPrefix)) score += 20;
-    if (/(key|hotkey|shortcut|按键|快捷键|说明|단축키|표정|기믹)/i.test(base)) score += 50;
+    if (base.endsWith('.txt')) score += 5;
+    if (/(key|hotkey|shortcut|按键|快捷键|说明|단축키|표정|기믹|control|manual)/i.test(base)) {
+      score += 50;
+    }
     if (/readme/i.test(base)) score += 10;
     return score;
   };
-  txtPaths.sort((a, b) => scoreTxtPath(b) - scoreTxtPath(a) || a.localeCompare(b));
+  docPaths.sort((a, b) => scoreDocPath(b) - scoreDocPath(a) || a.localeCompare(b));
 
   const detectedFiles: string[] = [];
   const entries: GimmickKeyTxtEntry[] = [];
   const seenKey = new Set<string>();
 
-  for (const txtPath of txtPaths) {
-    const bytes = files.get(txtPath);
+  for (const docPath of docPaths) {
+    const bytes = files.get(docPath);
     if (!bytes) continue;
     const text = decodeKeyTxtBytes(bytes);
-    const parsed = parseGimmickKeyTxt(text, txtPath);
-    if (parsed.length === 0) continue;
-    detectedFiles.push(txtPath);
+    const parsed = parseGimmickKeyTxt(text, docPath);
+    const minRequired = docPath.toLowerCase().endsWith('.txt') ? 1 : 2;
+    if (parsed.length < minRequired) continue;
+    detectedFiles.push(docPath);
     for (const entry of parsed) {
       const k = `${entry.normalizedHotkey}|${entry.rawDescription.toLowerCase()}`;
       if (seenKey.has(k)) continue;
@@ -617,6 +1530,199 @@ function normalizeMatchToken(raw: string): string {
     .toLowerCase();
 }
 
+interface KeyTxtLookupIndex {
+  byExactHotkey: Map<string, GimmickKeyTxtEntry>;
+  byEquivHotkey: Map<string, GimmickKeyTxtEntry>;
+  byBaseKeyList: Map<string, GimmickKeyTxtEntry[]>;
+  byNormDesc: Map<string, GimmickKeyTxtEntry>;
+}
+
+function buildKeyTxtLookupIndex(entries: GimmickKeyTxtEntry[]): KeyTxtLookupIndex {
+  const byExactHotkey = new Map<string, GimmickKeyTxtEntry>();
+  const byEquivHotkey = new Map<string, GimmickKeyTxtEntry>();
+  const byBaseKeyList = new Map<string, GimmickKeyTxtEntry[]>();
+  const byNormDesc = new Map<string, GimmickKeyTxtEntry>();
+
+  for (const entry of entries) {
+    const normHk = normalizeHotkeySpec(entry.normalizedHotkey || entry.hotkey);
+    if (normHk) {
+      if (!byExactHotkey.has(normHk)) {
+        byExactHotkey.set(normHk, entry);
+      }
+      for (const eq of expandEquivalentHotkeys(normHk)) {
+        if (!byEquivHotkey.has(eq)) {
+          byEquivHotkey.set(eq, entry);
+        }
+      }
+      const { baseKey } = splitModifiersAndBaseKey(normHk);
+      for (const bKey of expandEquivalentBaseKeys(baseKey || entry.rawKeyToken)) {
+        const list = byBaseKeyList.get(bKey) ?? [];
+        if (!list.includes(entry)) {
+          list.push(entry);
+          byBaseKeyList.set(bKey, list);
+        }
+      }
+    } else if (entry.rawKeyToken) {
+      for (const bKey of expandEquivalentBaseKeys(entry.rawKeyToken)) {
+        const list = byBaseKeyList.get(bKey) ?? [];
+        if (!list.includes(entry)) {
+          list.push(entry);
+          byBaseKeyList.set(bKey, list);
+        }
+      }
+    }
+
+    const descKey = normalizeMatchToken(entry.rawDescription);
+    if (descKey && !byNormDesc.has(descKey)) {
+      byNormDesc.set(descKey, entry);
+    }
+    const koKey = normalizeMatchToken(entry.koreanLabel);
+    if (koKey && !byNormDesc.has(koKey)) {
+      byNormDesc.set(koKey, entry);
+    }
+  }
+
+  return { byExactHotkey, byEquivHotkey, byBaseKeyList, byNormDesc };
+}
+
+function pickBestBaseKeyCandidate(
+  candidates: GimmickKeyTxtEntry[] | undefined,
+  actionModifiers: string[]
+): GimmickKeyTxtEntry | undefined {
+  if (!candidates || candidates.length === 0) return undefined;
+  if (candidates.length === 1) return candidates[0];
+
+  const actionModSet = new Set(actionModifiers);
+  let best = candidates[0];
+  let bestScore = -Infinity;
+
+  for (const cand of candidates) {
+    const candMods = splitModifiersAndBaseKey(cand.normalizedHotkey).modifiers;
+    let score = 0;
+    if (
+      candMods.length === actionModifiers.length &&
+      candMods.every((m) => actionModSet.has(m))
+    ) {
+      score += 100;
+    } else if (actionModifiers.length > 0) {
+      const overlap = candMods.filter((m) => actionModSet.has(m)).length;
+      if (overlap > 0) {
+        score += 40 + overlap * 10 - Math.abs(candMods.length - actionModifiers.length) * 5;
+      } else if (candMods.length === 0) {
+        // Modifier-omitted entry in description file matches modifier-qualified action
+        score += 25;
+      } else {
+        score -= 10;
+      }
+    } else {
+      // Action has no modifier hint (e.g. standalone `F1.exp3.json`): prefer modifier-less or Ctrl entry
+      if (candMods.length === 0) score += 30;
+      else if (candMods.length === 1 && candMods[0] === 'ctrl') score += 20;
+      else score += 10;
+    }
+
+    if (score > bestScore) {
+      bestScore = score;
+      best = cand;
+    }
+  }
+
+  return best;
+}
+
+function findMatchingKeyTxtEntryForAction(
+  action: Live2dQuickAction,
+  index: KeyTxtLookupIndex,
+  cdi3ParamName?: string
+): GimmickKeyTxtEntry | undefined {
+  const rawLabel = action.originalLabel ?? action.label;
+  const normHint = action.hotkeyHint ? normalizeHotkeySpec(action.hotkeyHint) : '';
+  const hintSplit = normHint ? splitModifiersAndBaseKey(normHint) : { modifiers: [], baseKey: '' };
+  const normExpr = action.expressionName ? normalizeMatchToken(action.expressionName) : '';
+  const normLabel = normalizeMatchToken(rawLabel);
+  const normParam = action.parameterId ? normalizeMatchToken(action.parameterId) : '';
+  const normCdi3 = cdi3ParamName ? normalizeMatchToken(cdi3ParamName) : '';
+
+  // Stage 1: Exact normalized full hotkey match
+  if (normHint) {
+    const exact = index.byExactHotkey.get(normHint);
+    if (exact) return exact;
+  }
+
+  // Stage 2: Number / Numpad / Alpha & mouse button equivalence cross-matching
+  if (normHint) {
+    for (const eq of expandEquivalentHotkeys(normHint)) {
+      const hit = index.byEquivHotkey.get(eq);
+      if (hit) return hit;
+    }
+  }
+  for (const keyCandidate of [normExpr, normLabel]) {
+    if (!keyCandidate || !PURE_KEY_CODE_RE.test(keyCandidate)) continue;
+    const normSolo = normalizeHotkeySpec(keyCandidate);
+    if (normSolo) {
+      const exactSolo = index.byExactHotkey.get(normSolo);
+      if (exactSolo) return exactSolo;
+      for (const eq of expandEquivalentHotkeys(normSolo)) {
+        const hit = index.byEquivHotkey.get(eq);
+        if (hit) return hit;
+      }
+    }
+  }
+
+  // Stage 3: Modifier-stripped base key token match (prioritizing modifier overlap)
+  if (hintSplit.baseKey) {
+    const hit = pickBestBaseKeyCandidate(
+      index.byBaseKeyList.get(hintSplit.baseKey),
+      hintSplit.modifiers
+    );
+    if (hit) return hit;
+  }
+  for (const tokenCandidate of [normExpr, normLabel]) {
+    if (!tokenCandidate || !PURE_KEY_CODE_RE.test(tokenCandidate)) continue;
+    const normTok = normalizeKeyToken(tokenCandidate);
+    if (normTok) {
+      const hit = pickBestBaseKeyCandidate(
+        index.byBaseKeyList.get(normTok),
+        hintSplit.modifiers
+      );
+      if (hit) return hit;
+    }
+  }
+
+  // Stage 4: Normalized match on original label, .exp3.json filename, or CDI3 parameter name
+  return (
+    (normExpr ? index.byNormDesc.get(normExpr) : undefined) ??
+    (normLabel ? index.byNormDesc.get(normLabel) : undefined) ??
+    (normCdi3 ? index.byNormDesc.get(normCdi3) : undefined) ??
+    (normParam ? index.byNormDesc.get(normParam) : undefined)
+  );
+}
+
+function findMatchingKeyTxtEntryForExpression(
+  exprName: string,
+  index: KeyTxtLookupIndex
+): GimmickKeyTxtEntry | undefined {
+  const normExpr = normalizeMatchToken(exprName);
+  if (!normExpr) return undefined;
+
+  if (PURE_KEY_CODE_RE.test(normExpr)) {
+    const normSolo = normalizeHotkeySpec(normExpr);
+    if (normSolo) {
+      const exact = index.byExactHotkey.get(normSolo);
+      if (exact) return exact;
+      for (const eq of expandEquivalentHotkeys(normSolo)) {
+        const hit = index.byEquivHotkey.get(eq);
+        if (hit) return hit;
+      }
+    }
+    const baseTok = normalizeKeyToken(normExpr);
+    const byBase = pickBestBaseKeyCandidate(index.byBaseKeyList.get(baseTok), []);
+    if (byBase) return byBase;
+  }
+
+  return index.byNormDesc.get(normExpr);
+}
+
 export interface KeyTxtApplicationResult {
   quickActions: Live2dQuickAction[];
   displayLabels: Record<string, string>;
@@ -624,14 +1730,16 @@ export interface KeyTxtApplicationResult {
 }
 
 /**
- * Matches parsed `key.txt` entries onto existing quick actions and expressions,
- * updating display labels & hotkey hints without mutating internal IDs/filenames.
+ * Matches parsed shortcut description entries onto existing quick actions and expressions
+ * via 4-stage universal matching, immediately reflecting translated label or rawDescription
+ * without mutating internal IDs or filenames.
  */
 export function applyKeyTxtEntriesToQuickActions(params: {
   quickActions: Live2dQuickAction[];
   expressions?: Live2dExpressionEntry[];
   entries: GimmickKeyTxtEntry[];
   existingLabels?: Record<string, string>;
+  cdi3ParameterDisplayNames?: Record<string, string>;
 }): KeyTxtApplicationResult {
   const displayLabels: Record<string, string> = { ...params.existingLabels };
   if (params.entries.length === 0) {
@@ -642,46 +1750,23 @@ export function applyKeyTxtEntriesToQuickActions(params: {
     };
   }
 
-  const byNormHotkey = new Map<string, GimmickKeyTxtEntry>();
-  const byKeyToken = new Map<string, GimmickKeyTxtEntry>();
-  const byNormDesc = new Map<string, GimmickKeyTxtEntry>();
-
-  for (const entry of params.entries) {
-    if (!byNormHotkey.has(entry.normalizedHotkey)) {
-      byNormHotkey.set(entry.normalizedHotkey, entry);
-    }
-    if (entry.rawKeyToken && !byKeyToken.has(entry.rawKeyToken.toLowerCase())) {
-      byKeyToken.set(entry.rawKeyToken.toLowerCase(), entry);
-    }
-    const descKey = normalizeMatchToken(entry.rawDescription);
-    if (descKey && !byNormDesc.has(descKey)) {
-      byNormDesc.set(descKey, entry);
-    }
-  }
-
+  const index = buildKeyTxtLookupIndex(params.entries);
   let matchedCount = 0;
 
   const updatedActions = params.quickActions.map((action) => {
-    const rawLabel = action.originalLabel ?? action.label;
-    const normHint = action.hotkeyHint ? normalizeHotkeySpec(action.hotkeyHint) : '';
-    const hintToken = normHint ? extractBaseKeyToken(normHint).toLowerCase() : '';
-    const normExpr = action.expressionName ? normalizeMatchToken(action.expressionName) : '';
-    const normLabel = normalizeMatchToken(rawLabel);
-
-    const matched =
-      (normHint ? byNormHotkey.get(normHint) : undefined) ??
-      (normExpr ? byNormDesc.get(normExpr) : undefined) ??
-      (normLabel ? byNormDesc.get(normLabel) : undefined) ??
-      (normExpr ? byKeyToken.get(normExpr) : undefined) ??
-      (normLabel ? byKeyToken.get(normLabel) : undefined) ??
-      (hintToken ? byKeyToken.get(hintToken) : undefined);
-
+    const cdi3Name = action.parameterId
+      ? params.cdi3ParameterDisplayNames?.[action.parameterId]
+      : undefined;
+    const matched = findMatchingKeyTxtEntryForAction(action, index, cdi3Name);
     if (!matched) return action;
 
     matchedCount += 1;
-    displayLabels[action.id] = matched.koreanLabel;
-    if (action.expressionName) {
-      displayLabels[`expr:${action.expressionName}`] = matched.koreanLabel;
+    const resolvedLabel = matched.koreanLabel?.trim() || matched.rawDescription.trim();
+    if (resolvedLabel) {
+      displayLabels[action.id] = resolvedLabel;
+      if (action.expressionName) {
+        displayLabels[`expr:${action.expressionName}`] = resolvedLabel;
+      }
     }
 
     return {
@@ -693,10 +1778,12 @@ export function applyKeyTxtEntriesToQuickActions(params: {
 
   // Also map expressions that may not have a quickAction yet
   for (const expr of params.expressions ?? []) {
-    const normExpr = normalizeMatchToken(expr.name);
-    const matched = byNormDesc.get(normExpr) ?? byKeyToken.get(normExpr);
-    if (matched && !displayLabels[`expr:${expr.name}`]) {
-      displayLabels[`expr:${expr.name}`] = matched.koreanLabel;
+    const matched = findMatchingKeyTxtEntryForExpression(expr.name, index);
+    if (matched) {
+      const resolvedLabel = matched.koreanLabel?.trim() || matched.rawDescription.trim();
+      if (resolvedLabel && !displayLabels[`expr:${expr.name}`]) {
+        displayLabels[`expr:${expr.name}`] = resolvedLabel;
+      }
     }
   }
 
@@ -715,50 +1802,50 @@ const DIALOGUE_MOOD_PATTERNS: ReadonlyArray<{
   {
     moodKey: 'happy',
     positive: [
-      /기쁨|미소|웃|행복|즐거|활짝|별\s*눈|하트\s*눈/,
-      /开心|微笑|笑脸|大笑|高兴|快乐|星星眼|爱心眼|笑/,
-      /笑顔|嬉し|楽し|星目|ハート目/,
-      /\b(happy|smile|joy|laugh|cheer|fun)\b/i,
+      /기쁨|미소|웃|행복|즐거|활짝|별\s*눈|하트\s*눈|신남|하트/,
+      /开心|微笑|笑脸|大笑|高兴|快乐|兴奋|星星眼|爱心眼|笑|♥|❤/,
+      /笑顔|嬉し|楽し|喜び|星目|ハート目/,
+      /\b(happy|smile|joy|laugh|cheer|fun|grin|delight)\b/i,
     ],
-    negative: [/끄기|关闭|關閉|オフ|\boff\b|어두/i],
+    negative: [/끄기|关闭|關閉|オフ|\boff\b|어두|쓴웃음|苦笑/i],
   },
   {
     moodKey: 'shy',
     positive: [
       /볼\s*붉|수줍|부끄|홍조|볼터치/,
-      /脸红|臉紅|害羞|红晕|腮红/,
+      /脸红|臉紅|害羞|红晕|紅暈|腮红/,
       /赤面|照れ/,
-      /\b(shy|blush|embarrass|bashful)\b/i,
+      /\b(shy|blush|embarrass|bashful|fluster)\b/i,
     ],
     negative: [/끄기|关闭|關閉|オフ|\boff\b/i],
   },
   {
     moodKey: 'sad',
     positive: [
-      /슬픔|울기|울음|눈물|서운|우울/,
-      /哭泣|流泪|哭哭|泪眼|委屈|伤心|难过|哭/,
-      /悲し|涙/,
-      /\b(sad|cry|crying|tear|tears|depress|sorry)\b/i,
+      /슬픔|울기|울음|눈물|서운|우울|눈물\s*글썽/,
+      /哭泣|大哭|流泪|流淚|哭哭|泪眼|淚眼|泪目|委屈|伤心|傷心|难过|難過|哭/,
+      /悲し|涙|泣き/,
+      /\b(sad|cry|crying|tear|tears|teary|depress|sorry|gloom)\b/i,
     ],
     negative: [/끄기|关闭|關閉|オフ|\boff\b/i],
   },
   {
     moodKey: 'angry',
     positive: [
-      /화남|분노|짜증|삐짐|볼\s*부풀|입\s*삐죽/,
-      /生气|生氣|愤怒|鼓嘴|嘟嘴|怒/,
+      /화남|분노|짜증|삐짐|볼\s*부풀|입\s*삐죽|화남\s*표시/,
+      /生气|生氣|愤怒|憤怒|鼓嘴|嘟嘴|气鼓鼓|怒|💢/,
       /怒り/,
-      /\b(angry|mad|furious|pout|annoy)\b/i,
+      /\b(angry|mad|furious|pout|annoy|rage)\b/i,
     ],
     negative: [/끄기|关闭|關閉|オフ|\boff\b/i],
   },
   {
     moodKey: 'surprised',
     positive: [
-      /놀람|깜짝|충격|경악/,
-      /惊讶|驚訝|震惊|吃惊|惊恐|惊/,
+      /놀람|깜짝|충격|경악|느낌표/,
+      /惊讶|驚訝|惊吓|震惊|震驚|吃惊|惊恐|惊|驚|^[!！❗]+$/,
       /驚き|驚/,
-      /\b(surpris|shock|astonish|wow)\b/i,
+      /\b(surpris|shock|astonish|wow|startle|gasp)\b/i,
     ],
     negative: [/끄기|关闭|關閉|オフ|\boff\b/i],
   },
@@ -766,16 +1853,17 @@ const DIALOGUE_MOOD_PATTERNS: ReadonlyArray<{
     moodKey: 'neutral',
     positive: [
       /^(기본|평온|보통|초기화|복귀)$/,
-      /^(默认|普通|通常|正常)$/,
-      /\b(neutral|normal|default)\b/i,
+      /^(默认|默認|普通|通常|正常|原版|重置|恢复|还原)$/,
+      /\b(neutral|normal|default|reset|calm|idle)\b/i,
     ],
-    negative: [/손|팔|머리|겉옷|옷|귀|꼬리|날개|끄기|关闭|關閉|手|发|髮|衣|耳/i],
+    negative: [/손|팔|머리|겉옷|옷|귀|꼬리|날개|끄기|关闭|關閉|手|发|髮|衣|耳|尾|翅/i],
   },
 ];
 
 /**
  * Infers dialogue emotion bindings (`neutral`, `happy`, `sad`, `angry`, `shy`, `surprised`)
- * from original expression names, translated Korean labels, and parsed `key.txt` descriptions.
+ * from original expression names, translated Korean labels, normalized hotkey hints,
+ * and cross-matched shortcut description entries regardless of `.exp3.json` naming style.
  */
 export function inferLive2dMoodBindingsFromLabels(params: {
   expressions: Live2dExpressionEntry[];
@@ -790,18 +1878,25 @@ export function inferLive2dMoodBindingsFromLabels(params: {
     ...params.existingBindings,
   };
 
-  // Build rich searchable corpus for each expression
+  const entries = params.keyTxtEntries ?? [];
+  const keyIndex = entries.length > 0 ? buildKeyTxtLookupIndex(entries) : null;
+
+  // Build rich searchable corpus for each expression including cross-matched hotkey descriptions
   const exprCorpus = params.expressions.map((expr) => {
     const tokens: string[] = [expr.name, expr.file];
     const directLabel = params.displayLabels?.[`expr:${expr.name}`];
     if (directLabel) tokens.push(directLabel);
 
     const normExpr = normalizeMatchToken(expr.name);
+    const linkedActions: Live2dQuickAction[] = [];
+
     for (const action of params.quickActions ?? []) {
-      if (
-        action.expressionName &&
-        action.expressionName.toLowerCase() === expr.name.toLowerCase()
-      ) {
+      const sameExpr =
+        (action.expressionName &&
+          action.expressionName.toLowerCase() === expr.name.toLowerCase()) ||
+        (action.expressionName && normalizeMatchToken(action.expressionName) === normExpr);
+      if (sameExpr) {
+        linkedActions.push(action);
         tokens.push(action.label);
         if (action.originalLabel) tokens.push(action.originalLabel);
         const mapped = params.displayLabels?.[action.id];
@@ -809,12 +1904,29 @@ export function inferLive2dMoodBindingsFromLabels(params: {
       }
     }
 
-    for (const entry of params.keyTxtEntries ?? []) {
-      const matchByToken =
-        entry.rawKeyToken && entry.rawKeyToken.toLowerCase() === normExpr;
-      const matchByDesc = normalizeMatchToken(entry.rawDescription) === normExpr;
-      if (matchByToken || matchByDesc) {
-        tokens.push(entry.rawDescription, entry.koreanLabel);
+    if (keyIndex) {
+      // Match via linked action hotkeyHint (exact, Stage-2 cross-match, Stage-3 base token, Stage-4 desc)
+      for (const action of linkedActions) {
+        const matched = findMatchingKeyTxtEntryForAction(action, keyIndex);
+        if (matched) {
+          tokens.push(matched.rawDescription, matched.koreanLabel);
+        }
+      }
+      // Match directly by expression name / key token
+      const directEntry = findMatchingKeyTxtEntryForExpression(expr.name, keyIndex);
+      if (directEntry) {
+        tokens.push(directEntry.rawDescription, directEntry.koreanLabel);
+      }
+      // Also check cross-matched hotkey keys across all entries for linked action hints
+      for (const action of linkedActions) {
+        if (!action.hotkeyHint) continue;
+        const normHint = normalizeHotkeySpec(action.hotkeyHint);
+        for (const eq of expandEquivalentHotkeys(normHint)) {
+          const hit = keyIndex.byEquivHotkey.get(eq);
+          if (hit) {
+            tokens.push(hit.rawDescription, hit.koreanLabel);
+          }
+        }
       }
     }
 
@@ -822,9 +1934,10 @@ export function inferLive2dMoodBindingsFromLabels(params: {
     const offline = translateGimmickLabelOffline(expr.name);
     if (offline) tokens.push(offline);
 
+    const uniqueTokens = Array.from(new Set(tokens.map((t) => t.trim()).filter(Boolean)));
     return {
       expr,
-      searchParts: tokens.map((t) => t.trim()).filter(Boolean),
+      searchParts: uniqueTokens,
     };
   });
 
@@ -846,7 +1959,6 @@ export function inferLive2dMoodBindingsFromLabels(params: {
       let score = 0;
       for (const part of candidate.searchParts) {
         if (rule.positive.some((pos) => pos.test(part))) {
-          // Exact concise match gets higher priority than incidental substring match
           score += part.length <= 8 ? 4 : 2;
         }
       }
@@ -914,7 +2026,21 @@ export function resolveExpressionDisplayLabel(
   return expressionName;
 }
 
-function tryParseJsonMap(text: string): Record<string, string> | null {
+interface ParsedLlmGimmickPayload {
+  labels: Record<string, string>;
+  moods: Partial<Record<BuiltInMoodKey, string>>;
+}
+
+const VALID_MOOD_KEYS: ReadonlySet<string> = new Set([
+  'neutral',
+  'happy',
+  'shy',
+  'sad',
+  'angry',
+  'surprised',
+]);
+
+function tryParseLlmGimmickPayload(text: string): ParsedLlmGimmickPayload | null {
   const trimmed = text.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
   const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
   const candidates: string[] = [];
@@ -928,20 +2054,62 @@ function tryParseJsonMap(text: string): Record<string, string> | null {
   for (const cand of candidates) {
     try {
       const parsed = JSON.parse(cand) as unknown;
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        const out: Record<string, string> = {};
-        for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+      const obj = parsed as Record<string, unknown>;
+      const labels: Record<string, string> = {};
+      const moods: Partial<Record<BuiltInMoodKey, string>> = {};
+
+      // Structured `{ labels: {...}, moods: {...} }` format
+      if (obj.labels && typeof obj.labels === 'object' && !Array.isArray(obj.labels)) {
+        for (const [k, v] of Object.entries(obj.labels as Record<string, unknown>)) {
           if (typeof v === 'string' && v.trim()) {
-            out[k] = sanitizeGimmickDisplayLabel(v);
+            const clean = sanitizeGimmickDisplayLabel(v);
+            if (clean) labels[k] = clean;
           }
         }
-        return out;
+        if (obj.moods && typeof obj.moods === 'object' && !Array.isArray(obj.moods)) {
+          for (const [mk, mv] of Object.entries(obj.moods as Record<string, unknown>)) {
+            if (VALID_MOOD_KEYS.has(mk) && typeof mv === 'string' && mv.trim()) {
+              moods[mk as BuiltInMoodKey] = mv.trim();
+            }
+          }
+        }
+        if (Object.keys(labels).length > 0 || Object.keys(moods).length > 0) {
+          return { labels, moods };
+        }
+      }
+
+      // Backward-compatible flat `{ "actionId": "한국어 라벨" }` format
+      for (const [k, v] of Object.entries(obj)) {
+        if (typeof v === 'string' && v.trim()) {
+          const clean = sanitizeGimmickDisplayLabel(v);
+          if (clean) labels[k] = clean;
+        }
+      }
+      if (Object.keys(labels).length > 0) {
+        return { labels, moods };
       }
     } catch {
       // Try next candidate
     }
   }
   return null;
+}
+
+function isMeaningfulExistingLabel(
+  existing: string | undefined,
+  rawText: string,
+  originalCode: string
+): existing is string {
+  if (!existing) return false;
+  const trimmed = existing.trim();
+  if (!trimmed) return false;
+  if (PURE_KEY_CODE_RE.test(trimmed)) return false;
+  if (trimmed.toLowerCase() === originalCode.trim().toLowerCase()) return false;
+  if (trimmed.toLowerCase() === rawText.trim().toLowerCase() && PURE_KEY_CODE_RE.test(rawText.trim())) {
+    return false;
+  }
+  return true;
 }
 
 export interface TranslatePackGimmicksResult {
@@ -956,7 +2124,7 @@ export interface TranslatePackGimmicksResult {
 /**
  * Batch-translates Live2D quick action & expression display labels to Korean via
  * `window.rona.llm.chat` (using existing `llm` permission only) with automatic
- * offline lightweight dictionary fallback, and updates 6-emotion mood bindings.
+ * offline lightweight dictionary fallback, existing-label protection, and 6-emotion mapping.
  */
 export async function translatePackGimmickLabels(params: {
   quickActions: Live2dQuickAction[];
@@ -965,6 +2133,7 @@ export async function translatePackGimmickLabels(params: {
   existingLabels?: Record<string, string>;
   existingBindings?: Record<string, Live2dMoodBinding>;
   keyTxtEntries?: GimmickKeyTxtEntry[];
+  cdi3ParameterDisplayNames?: Record<string, string>;
   runtime?: CompanionLlmRuntime;
   llmChatFn?: (req: {
     system: string;
@@ -975,27 +2144,54 @@ export async function translatePackGimmickLabels(params: {
   }) => Promise<{ text: string }>;
 }): Promise<TranslatePackGimmicksResult> {
   const nextLabels: Record<string, string> = { ...params.existingLabels };
+  const keyIndex =
+    params.keyTxtEntries && params.keyTxtEntries.length > 0
+      ? buildKeyTxtLookupIndex(params.keyTxtEntries)
+      : null;
 
-  // Collect translatable source items without modifying internal IDs
-  const sourceItems: Array<{ key: string; rawText: string; expressionName?: string }> = [];
+  // Collect translatable source items, preferring matched keyTxt `rawDescription` over shortcut codes
+  const sourceItems: Array<{
+    key: string;
+    rawText: string;
+    originalCode: string;
+    expressionName?: string;
+    fromKeyTxt: boolean;
+  }> = [];
+
   for (const action of params.quickActions) {
-    const raw = (action.originalLabel ?? action.label).trim();
+    const originalCode = (action.originalLabel ?? action.label).trim();
+    const cdi3Name = action.parameterId
+      ? params.cdi3ParameterDisplayNames?.[action.parameterId]
+      : undefined;
+    const matchedEntry = keyIndex
+      ? findMatchingKeyTxtEntryForAction(action, keyIndex, cdi3Name)
+      : undefined;
+    const raw = matchedEntry?.rawDescription?.trim() || originalCode;
     if (!raw) continue;
     sourceItems.push({
       key: action.id,
       rawText: raw,
+      originalCode,
       expressionName: action.expressionName,
+      fromKeyTxt: Boolean(matchedEntry?.rawDescription?.trim()),
     });
   }
+
   for (const expr of params.expressions) {
     const alreadyCovered = sourceItems.some(
       (item) => item.expressionName && item.expressionName.toLowerCase() === expr.name.toLowerCase()
     );
     if (!alreadyCovered) {
+      const matchedEntry = keyIndex
+        ? findMatchingKeyTxtEntryForExpression(expr.name, keyIndex)
+        : undefined;
+      const raw = matchedEntry?.rawDescription?.trim() || expr.name;
       sourceItems.push({
         key: `expr:${expr.name}`,
-        rawText: expr.name,
+        rawText: raw,
+        originalCode: expr.name,
         expressionName: expr.name,
+        fromKeyTxt: Boolean(matchedEntry?.rawDescription?.trim()),
       });
     }
   }
@@ -1016,11 +2212,12 @@ export async function translatePackGimmickLabels(params: {
   let llmTranslatedCount = 0;
   let offlineFallbackCount = 0;
   const llmResults: Record<string, string> = {};
+  const llmMoodCandidates: Partial<Record<BuiltInMoodKey, string>> = {};
 
   // Try batch translation with rona.llm.chat in chunks of up to 36 items
   if (chatFn && sourceItems.length > 0) {
     const translatableForLlm = sourceItems.filter(
-      (item) => !/^(?:[A-Z]{1,2}|F\d{1,2}|N\d|\d{1,2})$/i.test(item.rawText)
+      (item) => item.fromKeyTxt || !PURE_KEY_CODE_RE.test(item.rawText)
     );
     const chunkSize = 36;
     for (let i = 0; i < translatableForLlm.length; i += chunkSize) {
@@ -1032,17 +2229,24 @@ export async function translatePackGimmickLabels(params: {
       try {
         const res = await chatFn({
           system:
-            '당신은 Live2D 아바타 표정·의상·소품 이름 번역기입니다. 입력 JSON의 각 키를 유지하고 값만 자연스럽고 간결한 한국어 버튼 표시명으로 번역해 순수 JSON 객체로만 답하세요. 괄호나 설명 문장은 절대 넣지 마세요.',
+            '당신은 다양한 언어의 Live2D 아바타 표정·의상·소품 기믹 번역기입니다. 입력 JSON의 각 키를 유지하고 값만 자연스럽고 간결한 한국어 버튼 표시명으로 번역하세요. 괄호나 설명 문장은 절대 넣지 마세요. 순수 JSON으로 `{"labels": {"키": "한국어 표시명"}, "moods": {"neutral": "키", "happy": "키", "shy": "키", "sad": "키", "angry": "키", "surprised": "키"}}` 형식 또는 키-값 매핑 JSON 객체로만 답하세요. 해당하는 감정이 없으면 moods에서 해당 항목을 생략하세요.',
           messages: [{ role: 'user', content: JSON.stringify(payload) }],
           runtime: params.runtime ?? 'auto',
           temperature: 0.2,
-          maxTokens: 900,
+          maxTokens: 1100,
         });
-        const parsed = tryParseJsonMap(res.text);
-        if (parsed && Object.keys(parsed).length > 0) {
-          usedLlm = true;
-          for (const [k, v] of Object.entries(parsed)) {
-            if (v) llmResults[k] = v;
+        const parsed = tryParseLlmGimmickPayload(res.text);
+        if (parsed) {
+          if (Object.keys(parsed.labels).length > 0) {
+            usedLlm = true;
+            for (const [k, v] of Object.entries(parsed.labels)) {
+              if (v) llmResults[k] = v;
+            }
+          }
+          for (const [mk, mv] of Object.entries(parsed.moods)) {
+            if (mv && !llmMoodCandidates[mk as BuiltInMoodKey]) {
+              llmMoodCandidates[mk as BuiltInMoodKey] = mv;
+            }
           }
         }
       } catch {
@@ -1061,18 +2265,67 @@ export async function translatePackGimmickLabels(params: {
       }
       llmTranslatedCount += 1;
       translatedCount += 1;
-    } else {
-      const fromOffline = translateGimmickLabelOffline(item.rawText);
-      if (fromOffline) {
-        nextLabels[item.key] = fromOffline;
-        if (item.expressionName) {
-          nextLabels[`expr:${item.expressionName}`] = fromOffline;
-        }
-        offlineFallbackCount += 1;
-        if (fromOffline !== item.rawText) {
-          translatedCount += 1;
-        }
+      continue;
+    }
+
+    const fromOffline = translateGimmickLabelOffline(item.rawText);
+    const unchangedByOffline =
+      !fromOffline || fromOffline.toLowerCase() === item.rawText.trim().toLowerCase();
+
+    const existingCandidate =
+      params.existingLabels?.[item.key] ??
+      (item.expressionName ? params.existingLabels?.[`expr:${item.expressionName}`] : undefined);
+
+    // Protect existing meaningful display labels from being overwritten by untranslated fallback codes
+    if (
+      unchangedByOffline &&
+      isMeaningfulExistingLabel(existingCandidate, item.rawText, item.originalCode)
+    ) {
+      nextLabels[item.key] = existingCandidate.trim();
+      if (item.expressionName) {
+        nextLabels[`expr:${item.expressionName}`] = existingCandidate.trim();
       }
+      continue;
+    }
+
+    if (fromOffline) {
+      nextLabels[item.key] = fromOffline;
+      if (item.expressionName) {
+        nextLabels[`expr:${item.expressionName}`] = fromOffline;
+      }
+      offlineFallbackCount += 1;
+      if (fromOffline !== item.rawText || item.fromKeyTxt) {
+        translatedCount += 1;
+      }
+    }
+  }
+
+  // Merge validated LLM 6-mood suggestions with existing bindings (never overwriting valid user bindings)
+  const seededBindings: Record<string, Live2dMoodBinding> = {
+    ...params.existingBindings,
+  };
+  const keyToExpressionName = new Map<string, string>();
+  for (const item of sourceItems) {
+    if (item.expressionName) {
+      keyToExpressionName.set(item.key, item.expressionName);
+      keyToExpressionName.set(item.expressionName, item.expressionName);
+      keyToExpressionName.set(item.expressionName.toLowerCase(), item.expressionName);
+    }
+  }
+  for (const [moodKey, candidateRef] of Object.entries(llmMoodCandidates)) {
+    if (!candidateRef) continue;
+    const existingValid =
+      seededBindings[moodKey]?.expressionName &&
+      params.expressions.some((e) => e.name === seededBindings[moodKey]?.expressionName);
+    if (existingValid) continue;
+    const resolvedExpr =
+      keyToExpressionName.get(candidateRef) ??
+      keyToExpressionName.get(candidateRef.toLowerCase());
+    if (resolvedExpr && params.expressions.some((e) => e.name === resolvedExpr)) {
+      seededBindings[moodKey] = {
+        ...seededBindings[moodKey],
+        expressionName: resolvedExpr,
+      };
     }
   }
 
@@ -1082,7 +2335,7 @@ export async function translatePackGimmickLabels(params: {
     quickActions: params.quickActions,
     displayLabels: nextLabels,
     keyTxtEntries: params.keyTxtEntries,
-    existingBindings: params.existingBindings,
+    existingBindings: seededBindings,
     overwriteExisting: false,
   });
 

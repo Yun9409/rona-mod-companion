@@ -259,6 +259,7 @@ export class SpineWebglRenderer {
     powerSave30Fps: boolean;
     maxDpr: number;
     idleEyeMovement: boolean;
+    preserveDrawingBuffer?: boolean;
     onContextLost?: () => void;
   }): Promise<SpineWebglRenderer> {
     const ns = resolveSpineNamespace(params.runtime);
@@ -294,7 +295,7 @@ export class SpineWebglRenderer {
       alpha: true,
       antialias: true,
       premultipliedAlpha: true,
-      preserveDrawingBuffer: false,
+      preserveDrawingBuffer: Boolean(params.preserveDrawingBuffer),
     });
     if (!gl) {
       throw new Error('WebGL 렌더링 컨텍스트를 생성할 수 없습니다.');

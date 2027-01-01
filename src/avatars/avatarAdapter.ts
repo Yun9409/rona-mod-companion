@@ -4,6 +4,7 @@ import type {
   AvatarType,
   AvatarViewerTransform,
   CompanionStageSettings,
+  Live2dMoodBinding,
   MoodKey,
 } from '../types/companion.ts';
 
@@ -550,7 +551,34 @@ export interface AvatarMountContext {
   readSpineRuntimeBytes?: () => Promise<Uint8Array | null>;
   settings: CompanionStageSettings;
   topSafeInsetRatio?: number;
+  preserveDrawingBuffer?: boolean;
   onStatusChange?: (status: AvatarRuntimeStatus) => void;
+}
+
+/**
+ * Computes a stable adapter mount key that changes ONLY when actual avatar binary/path
+ * or native runtime versions change (never on metadata/label/zoom/moodBinding edits).
+ */
+export function buildAvatarMountKey(
+  pack: AvatarPackRecord | null | undefined,
+  cubismCoreVersion: number,
+  spineRuntimeVersion: number
+): string {
+  if (!pack) return `empty|${cubismCoreVersion}|${spineRuntimeVersion}`;
+  if (pack.avatarType === 'static') {
+    const exprSig = Object.entries(pack.expressions ?? {})
+      .map(([k, v]) => `${k}:${v.blobKey}`)
+      .sort()
+      .join(',');
+    return `static|${pack.id}|${exprSig}`;
+  }
+  const modelPath =
+    pack.avatarType === 'live2d'
+      ? (pack.live2dMeta?.modelJsonPath ?? '')
+      : pack.avatarType === 'spine'
+        ? (pack.spineMeta?.skeletonPath ?? '')
+        : (pack.vrmMeta?.entryPath ?? '');
+  return `${pack.avatarType}|${pack.id}|${pack.archiveBlobKey ?? ''}|${modelPath}|${cubismCoreVersion}|${spineRuntimeVersion}`;
 }
 
 export interface AvatarRuntimeStatus {
@@ -568,6 +596,7 @@ export interface AvatarAdapter {
   dispose(): void;
   setMood(moodKey: string): void;
   setMoodIntensity?(intensity: number): void;
+  updateMoodBindings?(moodBindings: Record<string, Live2dMoodBinding>): void;
   setSpeaking(active: boolean): void;
   setAudioLipSyncLevel(level: number): void;
   setLipSyncViseme?(weights: LipSyncVisemeWeights): void;

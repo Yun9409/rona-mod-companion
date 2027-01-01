@@ -362,6 +362,15 @@ export class Live2dExpressionManager {
     }
   }
 
+  hasActiveQuickExpressions(): boolean {
+    for (const entry of this.entries.values()) {
+      if (entry.channel === 'quick' && (entry.active || entry.weight > 0.001)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   getWeight(name: string, channel?: 'mood' | 'quick'): number {
     const resolved = this.resolveName(name);
     if (!resolved) return 0;
@@ -614,7 +623,9 @@ export function computeLive2dProjection(params: {
   topSafeInsetRatio?: number;
   modelBounds?: Live2dModelBounds | null;
 }): Live2dProjectionParams {
-  const aspect = Math.max(1, params.viewportWidth) / Math.max(1, params.viewportHeight);
+  const safeVpW = Number.isFinite(params.viewportWidth) && params.viewportWidth > 0 ? params.viewportWidth : 1;
+  const safeVpH = Number.isFinite(params.viewportHeight) && params.viewportHeight > 0 ? params.viewportHeight : 1;
+  const aspect = Math.max(1, safeVpW) / Math.max(1, safeVpH);
   const topInset =
     typeof params.topSafeInsetRatio === 'number' && Number.isFinite(params.topSafeInsetRatio)
       ? clampNumber(params.topSafeInsetRatio, 0, 0.42)
@@ -627,8 +638,29 @@ export function computeLive2dProjection(params: {
   const horizontalFill = 0.92;
 
   const vt = clampViewerTransform(params.viewerTransform);
+  const sanitizeProjection = (proj: Live2dProjectionParams): Live2dProjectionParams => {
+    if (
+      !Number.isFinite(proj.scaleX) ||
+      !Number.isFinite(proj.scaleY) ||
+      !Number.isFinite(proj.offsetX) ||
+      !Number.isFinite(proj.offsetY) ||
+      proj.scaleX <= 1e-5 ||
+      proj.scaleY <= 1e-5
+    ) {
+      return { scaleX: 1, scaleY: 1, offsetX: 0, offsetY: safeCenterNdcY };
+    }
+    return proj;
+  };
 
-  if (params.modelBounds && params.modelBounds.width > 1e-4 && params.modelBounds.height > 1e-4) {
+  if (
+    params.modelBounds &&
+    Number.isFinite(params.modelBounds.width) &&
+    Number.isFinite(params.modelBounds.height) &&
+    Number.isFinite(params.modelBounds.centerX) &&
+    Number.isFinite(params.modelBounds.centerY) &&
+    params.modelBounds.width > 1e-4 &&
+    params.modelBounds.height > 1e-4
+  ) {
     const b = params.modelBounds;
     const fitScaleY = (availableNdcHeight / b.height) * verticalFill;
     const baseScaleX = Math.min(fitScaleY / aspect, (2 / b.width) * horizontalFill);
@@ -639,13 +671,22 @@ export function computeLive2dProjection(params: {
 
     const offsetX = -b.centerX * scaleX + vt.offsetX * 2;
     const offsetY = -b.centerY * scaleY + safeCenterNdcY - vt.offsetY * 2;
-    return { scaleX, scaleY, offsetX, offsetY };
+    return sanitizeProjection({ scaleX, scaleY, offsetX, offsetY });
   }
 
   const info = params.canvasInfo;
-  const ppu = info?.PixelsPerUnit && info.PixelsPerUnit > 0 ? info.PixelsPerUnit : 1;
-  const rawW = info?.CanvasWidth && info.CanvasWidth > 0 ? info.CanvasWidth : 2 * ppu;
-  const rawH = info?.CanvasHeight && info.CanvasHeight > 0 ? info.CanvasHeight : 2 * ppu;
+  const ppu =
+    typeof info?.PixelsPerUnit === 'number' && Number.isFinite(info.PixelsPerUnit) && info.PixelsPerUnit > 0
+      ? info.PixelsPerUnit
+      : 1;
+  const rawW =
+    typeof info?.CanvasWidth === 'number' && Number.isFinite(info.CanvasWidth) && info.CanvasWidth > 0
+      ? info.CanvasWidth
+      : 2 * ppu;
+  const rawH =
+    typeof info?.CanvasHeight === 'number' && Number.isFinite(info.CanvasHeight) && info.CanvasHeight > 0
+      ? info.CanvasHeight
+      : 2 * ppu;
   const modelW = rawW / ppu;
   const modelH = rawH / ppu;
 
@@ -672,7 +713,7 @@ export function computeLive2dProjection(params: {
   const offsetX = originShiftModelX * scaleX + vt.offsetX * 2;
   const offsetY = originShiftModelY * scaleY + safeCenterNdcY - vt.offsetY * 2;
 
-  return { scaleX, scaleY, offsetX, offsetY };
+  return sanitizeProjection({ scaleX, scaleY, offsetX, offsetY });
 }
 
 /**
@@ -1095,11 +1136,139 @@ async function prepareGpuSafeTextureSource(
   };
 }
 
-function evaluateMotionCurve(segments: number[], time: number): number | null {
-  if (!Array.isArray(segments) || segments.length < 2) return null;
+/**
+ * Safely writes a finite clamped parameter value into a Cubism parameter store,
+ * blocking `NaN` / `Infinity` corruption from abnormal curves or physics.
+ */
+export function applySafeParamValue(
+  params: CubismCoreParameters,
+  paramIndexMap: Map<string, number>,
+  id: string,
+  value: number,
+  mode: 'set' | 'add' | 'mul' = 'set'
+): boolean {
+  if (!Number.isFinite(value)) return false;
+  const idx = paramIndexMap.get(id);
+  if (idx === undefined) return false;
+  const min = Number.isFinite(params.minimumValues[idx]) ? params.minimumValues[idx] : -1e6;
+  const max = Number.isFinite(params.maximumValues[idx]) ? params.maximumValues[idx] : 1e6;
+  const def = Number.isFinite(params.defaultValues[idx]) ? params.defaultValues[idx] : 0;
+  const cur = Number.isFinite(params.values[idx]) ? params.values[idx] : def;
+
+  let next = value;
+  if (mode === 'add') next = cur + value;
+  else if (mode === 'mul') next = cur * value;
+  if (!Number.isFinite(next)) return false;
+
+  const clamped = Math.max(min, Math.min(max, next));
+  if (!Number.isFinite(clamped)) return false;
+  params.values[idx] = clamped;
+  return true;
+}
+
+/**
+ * Safely writes a finite clamped [0, 1] opacity into Cubism parts.
+ */
+export function applySafePartOpacity(
+  parts: CubismCoreParts | undefined | null,
+  partIndexMap: Map<string, number>,
+  id: string,
+  opacity: number
+): boolean {
+  if (!parts || !Number.isFinite(opacity)) return false;
+  const idx = partIndexMap.get(id);
+  if (idx === undefined) return false;
+  parts.opacities[idx] = Math.max(0, Math.min(1, opacity));
+  return true;
+}
+
+/**
+ * Detects an abnormal all-invisible frame or all-zero PartOpacity state during normal
+ * touch/motion playback (when the user has NOT enabled explicit quick hide overrides)
+ * and restores `defaultPartOpacities` immediately.
+ */
+export function detectAndRecoverAbnormalInvisibleFrame(params: {
+  drawables: Pick<CubismCoreDrawables, 'count' | 'dynamicFlags' | 'opacities' | 'indices'>;
+  parts?: CubismCoreParts | null;
+  defaultPartOpacities?: Float32Array | null;
+  hasExplicitUserOverrides: boolean;
+  hadVisibleFramePreviously: boolean;
+}): {
+  abnormal: boolean;
+  reason: 'all-parts-zero' | 'zero-visible-drawables' | null;
+  visibleDrawableCount: number;
+  recoveredParts: boolean;
+} {
+  let visibleDrawableCount = 0;
+  for (let i = 0; i < params.drawables.count; i++) {
+    const visible = (params.drawables.dynamicFlags[i] & 0x01) !== 0;
+    const opacity = params.drawables.opacities[i];
+    const indices = params.drawables.indices[i];
+    if (visible && Number.isFinite(opacity) && opacity > 0.001 && indices && indices.length > 0) {
+      visibleDrawableCount += 1;
+    }
+  }
+
+  let allPartsZero = false;
+  if (
+    params.parts &&
+    params.defaultPartOpacities &&
+    params.parts.count > 0 &&
+    params.defaultPartOpacities.length >= params.parts.count
+  ) {
+    let defaultHasVisible = false;
+    let currentHasVisible = false;
+    for (let i = 0; i < params.parts.count; i++) {
+      if (params.defaultPartOpacities[i] > 0.01) defaultHasVisible = true;
+      const cur = params.parts.opacities[i];
+      if (Number.isFinite(cur) && cur > 0.001) currentHasVisible = true;
+    }
+    allPartsZero = defaultHasVisible && !currentHasVisible;
+  }
+
+  if (params.hasExplicitUserOverrides) {
+    return {
+      abnormal: false,
+      reason: null,
+      visibleDrawableCount,
+      recoveredParts: false,
+    };
+  }
+
+  const zeroVisibleDrawables = visibleDrawableCount === 0 && params.hadVisibleFramePreviously;
+  if (!allPartsZero && !zeroVisibleDrawables) {
+    return {
+      abnormal: false,
+      reason: null,
+      visibleDrawableCount,
+      recoveredParts: false,
+    };
+  }
+
+  let recoveredParts = false;
+  if (params.parts && params.defaultPartOpacities) {
+    const len = Math.min(params.parts.count, params.defaultPartOpacities.length);
+    for (let i = 0; i < len; i++) {
+      const defOp = params.defaultPartOpacities[i];
+      params.parts.opacities[i] = Number.isFinite(defOp) ? Math.max(0, Math.min(1, defOp)) : 1;
+    }
+    recoveredParts = len > 0;
+  }
+
+  return {
+    abnormal: true,
+    reason: allPartsZero ? 'all-parts-zero' : 'zero-visible-drawables',
+    visibleDrawableCount,
+    recoveredParts,
+  };
+}
+
+export function evaluateMotionCurve(segments: number[], time: number): number | null {
+  if (!Array.isArray(segments) || segments.length < 2 || !Number.isFinite(time)) return null;
   let i = 0;
   let prevTime = segments[0];
   let prevValue = segments[1];
+  if (!Number.isFinite(prevTime) || !Number.isFinite(prevValue)) return null;
   if (time <= prevTime) return prevValue;
   i = 2;
 
@@ -1108,10 +1277,12 @@ function evaluateMotionCurve(segments: number[], time: number): number | null {
     if (segType === 0) {
       const t1 = segments[i++];
       const v1 = segments[i++];
+      if (!Number.isFinite(t1) || !Number.isFinite(v1)) return null;
       if (time <= t1) {
         const span = Math.max(0.0001, t1 - prevTime);
         const u = Math.max(0, Math.min(1, (time - prevTime) / span));
-        return prevValue + (v1 - prevValue) * u;
+        const res = prevValue + (v1 - prevValue) * u;
+        return Number.isFinite(res) ? res : null;
       }
       prevTime = t1;
       prevValue = v1;
@@ -1121,28 +1292,38 @@ function evaluateMotionCurve(segments: number[], time: number): number | null {
       const t1 = segments[i + 4];
       const v1 = segments[i + 5];
       i += 6;
+      if (
+        !Number.isFinite(c1v) ||
+        !Number.isFinite(c2v) ||
+        !Number.isFinite(t1) ||
+        !Number.isFinite(v1)
+      ) {
+        return null;
+      }
       if (time <= t1) {
         const span = Math.max(0.0001, t1 - prevTime);
         const u = Math.max(0, Math.min(1, (time - prevTime) / span));
         const inv = 1 - u;
-        return (
+        const res =
           inv * inv * inv * prevValue +
           3 * inv * inv * u * c1v +
           3 * inv * u * u * c2v +
-          u * u * u * v1
-        );
+          u * u * u * v1;
+        return Number.isFinite(res) ? res : null;
       }
       prevTime = t1;
       prevValue = v1;
     } else if (segType === 2) {
       const t1 = segments[i++];
       const v1 = segments[i++];
+      if (!Number.isFinite(t1) || !Number.isFinite(v1)) return null;
       if (time < t1) return prevValue;
       prevTime = t1;
       prevValue = v1;
     } else if (segType === 3) {
       const t1 = segments[i++];
       const v1 = segments[i++];
+      if (!Number.isFinite(t1) || !Number.isFinite(v1)) return null;
       if (time <= t1) return v1;
       prevTime = t1;
       prevValue = v1;
@@ -1150,7 +1331,7 @@ function evaluateMotionCurve(segments: number[], time: number): number | null {
       break;
     }
   }
-  return prevValue;
+  return Number.isFinite(prevValue) ? prevValue : null;
 }
 
 function parsePose3Json(rawBytes: Uint8Array): ParsedPoseConfig | null {
@@ -1314,6 +1495,7 @@ export class Live2dWebglRenderer {
   private uScreenColor: WebGLUniformLocation | null;
 
   private metadata: Live2dPackMetadata;
+  private sourceFiles = new Map<string, Uint8Array>();
   private expressionManager = new Live2dExpressionManager();
   private motionsByPath = new Map<string, ParsedMotion>();
   private moodBindings: Record<string, Live2dMoodBinding>;
@@ -1340,15 +1522,22 @@ export class Live2dWebglRenderer {
   private calibratedModelBounds: Live2dModelBounds | null = null;
   private firstFrameCalibrated = false;
   private firstFrameBlankChecked = false;
+  private initialized = false;
+  private contextLost = false;
+  private lastKnownVisibleDrawableCount = 0;
   private lastProjection: Live2dProjectionParams = { scaleX: 1, scaleY: 1, offsetX: 0, offsetY: -0.04 };
   private onRuntimeIssue?: (status: AvatarRuntimeStatus) => void;
   private readonly handleContextLost = (e: Event) => {
     e.preventDefault();
+    this.contextLost = true;
     this.pause();
     this.onRuntimeIssue?.({
       mode: 'error',
-      message: 'WebGL 그래픽 컨텍스트가 중단되었습니다. 아바타를 다시 선택하거나 텍스처 최적화를 진행해 주세요.',
+      message: 'WebGL 그래픽 컨텍스트가 일시 중단되어 자동 복구를 대기 중입니다.',
     });
+  };
+  private readonly handleContextRestored = () => {
+    void this.recoverWebglContext();
   };
 
   private autoBlink = true;
@@ -1472,6 +1661,7 @@ export class Live2dWebglRenderer {
     autoBlink: boolean;
     idleEyeMovement: boolean;
     physicsEnabled?: boolean;
+    preserveDrawingBuffer?: boolean;
     onRuntimeIssue?: (status: AvatarRuntimeStatus) => void;
   }): Promise<Live2dWebglRenderer> {
     const mocBytes = params.files.get(params.metadata.moc3Path);
@@ -1508,7 +1698,7 @@ export class Live2dWebglRenderer {
       antialias: true,
       premultipliedAlpha: true,
       stencil: true,
-      preserveDrawingBuffer: false,
+      preserveDrawingBuffer: Boolean(params.preserveDrawingBuffer),
     });
     if (!gl) {
       releaseCubismResources(model, moc);
@@ -1621,8 +1811,10 @@ export class Live2dWebglRenderer {
       typeof params.topSafeInsetRatio === 'number' && Number.isFinite(params.topSafeInsetRatio)
         ? clampNumber(params.topSafeInsetRatio, 0, 0.42)
         : 0;
+    renderer.sourceFiles = params.files;
     renderer.onRuntimeIssue = params.onRuntimeIssue;
     canvas.addEventListener('webglcontextlost', renderer.handleContextLost, false);
+    canvas.addEventListener('webglcontextrestored', renderer.handleContextRestored, false);
 
     if (params.viewerTransform) {
       renderer.viewerTransform = clampViewerTransform(params.viewerTransform);
@@ -1724,6 +1916,7 @@ export class Live2dWebglRenderer {
     }
 
     renderer.syncCanvasSize();
+    renderer.initialized = true;
     if (typeof ResizeObserver !== 'undefined') {
       renderer.resizeObserver = new ResizeObserver(() => renderer.syncCanvasSize());
       renderer.resizeObserver.observe(params.container);
@@ -1731,6 +1924,84 @@ export class Live2dWebglRenderer {
 
     renderer.startLoop();
     return renderer;
+  }
+
+  private async recoverWebglContext(): Promise<void> {
+    if (this.disposed) return;
+    const gl = this.gl;
+    try {
+      const nextProgram = createProgram(gl);
+      const nextPosBuf = gl.createBuffer();
+      const nextUvBuf = gl.createBuffer();
+      const nextIdxBuf = gl.createBuffer();
+      if (!nextPosBuf || !nextUvBuf || !nextIdxBuf) {
+        throw new Error('WebGL 버퍼 복구에 실패했습니다.');
+      }
+
+      const maxTextureSize = Math.max(
+        1024,
+        Number(gl.getParameter(gl.MAX_TEXTURE_SIZE)) || 4096
+      );
+      const nextTextures: WebGLTexture[] = [];
+      for (const texPath of this.metadata.texturePaths) {
+        const texBytes = this.sourceFiles.get(texPath);
+        if (!texBytes || texBytes.byteLength === 0) continue;
+        const mime = texPath.toLowerCase().endsWith('.webp')
+          ? 'image/webp'
+          : texPath.toLowerCase().endsWith('.jpg') || texPath.toLowerCase().endsWith('.jpeg')
+            ? 'image/jpeg'
+            : 'image/png';
+        const tex = gl.createTexture();
+        if (!tex) throw new Error('WebGL 텍스처 복구에 실패했습니다.');
+        const prepared = await prepareGpuSafeTextureSource(texBytes, mime, texPath, maxTextureSize);
+        try {
+          gl.bindTexture(gl.TEXTURE_2D, tex);
+          gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, 1);
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, prepared.source);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+          nextTextures.push(tex);
+        } finally {
+          prepared.cleanup();
+        }
+      }
+
+      if (this.disposed) {
+        for (const t of nextTextures) gl.deleteTexture(t);
+        gl.deleteBuffer(nextPosBuf);
+        gl.deleteBuffer(nextUvBuf);
+        gl.deleteBuffer(nextIdxBuf);
+        gl.deleteProgram(nextProgram);
+        return;
+      }
+
+      this.program = nextProgram;
+      this.posBuffer = nextPosBuf;
+      this.uvBuffer = nextUvBuf;
+      this.indexBuffer = nextIdxBuf;
+      this.textures = nextTextures;
+      this.aPosition = gl.getAttribLocation(nextProgram, 'aPosition');
+      this.aUv = gl.getAttribLocation(nextProgram, 'aUv');
+      this.uScale = gl.getUniformLocation(nextProgram, 'uScale');
+      this.uOffset = gl.getUniformLocation(nextProgram, 'uOffset');
+      this.uTexture = gl.getUniformLocation(nextProgram, 'uTexture');
+      this.uOpacity = gl.getUniformLocation(nextProgram, 'uOpacity');
+      this.uMaskMode = gl.getUniformLocation(nextProgram, 'uMaskMode');
+      this.uMultiplyColor = gl.getUniformLocation(nextProgram, 'uMultiplyColor');
+      this.uScreenColor = gl.getUniformLocation(nextProgram, 'uScreenColor');
+      this.contextLost = false;
+      this.syncCanvasSize();
+      this.render();
+      this.resume();
+      this.onRuntimeIssue?.({ mode: 'ready' });
+    } catch {
+      this.onRuntimeIssue?.({
+        mode: 'error',
+        message: 'WebGL 그래픽 컨텍스트 복구에 실패했습니다. 아바타를 다시 선택해 주세요.',
+      });
+    }
   }
 
   private syncCanvasSize(): void {
@@ -1745,32 +2016,25 @@ export class Live2dWebglRenderer {
       this.canvas.width = nextW;
       this.canvas.height = nextH;
       this.gl.viewport(0, 0, nextW, nextH);
+      if (this.initialized && !this.contextLost) {
+        this.render();
+      }
     }
   }
 
   private setParamSafe(id: string, value: number, mode: 'set' | 'add' | 'mul' = 'set'): void {
-    const idx = this.paramIndexMap.get(id);
-    if (idx === undefined) return;
-    const params = this.model.parameters;
-    let next = value;
-    if (mode === 'add') next = params.values[idx] + value;
-    else if (mode === 'mul') next = params.values[idx] * value;
-    const min = params.minimumValues[idx];
-    const max = params.maximumValues[idx];
-    params.values[idx] = Math.max(min, Math.min(max, next));
+    applySafeParamValue(this.model.parameters, this.paramIndexMap, id, value, mode);
   }
 
   private getParamValue(id: string): number {
     const idx = this.paramIndexMap.get(id);
     if (idx === undefined) return 0;
-    return this.model.parameters.values[idx];
+    const v = this.model.parameters.values[idx];
+    return Number.isFinite(v) ? v : 0;
   }
 
   private setPartOpacitySafe(id: string, opacity: number): void {
-    if (!this.model.parts) return;
-    const idx = this.partIndexMap.get(id);
-    if (idx === undefined) return;
-    this.model.parts.opacities[idx] = Math.max(0, Math.min(1, opacity));
+    applySafePartOpacity(this.model.parts, this.partIndexMap, id, opacity);
   }
 
   private enqueueMotion(
@@ -2063,6 +2327,21 @@ export class Live2dWebglRenderer {
     this.updatePhysics(dtSec, pinnedParams);
     this.updatePose(dtSec);
 
+    // Final finiteness guard before Cubism core update so NaN/Infinity never corrupts mesh vertices
+    for (let i = 0; i < params.count; i++) {
+      if (!Number.isFinite(params.values[i])) {
+        const def = params.defaultValues[i];
+        params.values[i] = Number.isFinite(def) ? def : 0;
+      }
+    }
+    if (this.model.parts && this.defaultPartOpacities) {
+      for (let i = 0; i < this.model.parts.count; i++) {
+        if (!Number.isFinite(this.model.parts.opacities[i])) {
+          this.model.parts.opacities[i] = this.defaultPartOpacities[i] ?? 1;
+        }
+      }
+    }
+
     this.model.update();
   }
 
@@ -2168,8 +2447,42 @@ export class Live2dWebglRenderer {
   }
 
   private render(): void {
+    if (this.disposed || this.contextLost) return;
     const gl = this.gl;
     const drawables = this.model.drawables;
+
+    // Guard against abnormal all-invisible frames or all-zero PartOpacity during regular touch/motion playback
+    const hasExplicitUserOverrides =
+      this.expressionManager.hasActiveQuickExpressions() || this.quickParameterOverrides.size > 0;
+    const invisibleCheck = detectAndRecoverAbnormalInvisibleFrame({
+      drawables,
+      parts: this.model.parts,
+      defaultPartOpacities: this.defaultPartOpacities,
+      hasExplicitUserOverrides,
+      hadVisibleFramePreviously: this.lastKnownVisibleDrawableCount > 0,
+    });
+    if (invisibleCheck.abnormal) {
+      this.activeMotion = null;
+      this.poseGroupStates = this.poseConfig
+        ? this.poseConfig.groups.map((grp) => ({
+            lastVisibleIndex: -1,
+            lastOpacities: grp.map(() => -1),
+          }))
+        : [];
+      for (let i = 0; i < this.model.parameters.count; i++) {
+        if (!Number.isFinite(this.model.parameters.values[i])) {
+          this.model.parameters.values[i] = Number.isFinite(this.model.parameters.defaultValues[i])
+            ? this.model.parameters.defaultValues[i]
+            : 0;
+        }
+      }
+      this.model.update();
+      const recoveredBounds = computeModelVertexBounds(drawables);
+      if (recoveredBounds) {
+        this.calibratedModelBounds = recoveredBounds;
+        this.viewerTransform = { scale: 1, offsetX: 0, offsetY: 0 };
+      }
+    }
 
     gl.clearColor(0, 0, 0, 0);
     gl.clearStencil(0);
@@ -2267,6 +2580,10 @@ export class Live2dWebglRenderer {
 
     gl.disable(gl.STENCIL_TEST);
 
+    if (drawnMeshCount > 0) {
+      this.lastKnownVisibleDrawableCount = drawnMeshCount;
+    }
+
     // One-shot blank-frame verification so silent empty stages always surface a concrete diagnostic banner
     if (!this.firstFrameBlankChecked && this.canvas.width > 8 && this.canvas.height > 8) {
       this.firstFrameBlankChecked = true;
@@ -2343,6 +2660,14 @@ export class Live2dWebglRenderer {
     }
   }
 
+  updateMoodBindings(
+    moodBindings: Record<string, Live2dMoodBinding>,
+    motionGroups: Record<string, string[]>
+  ): void {
+    this.moodBindings = { ...moodBindings };
+    this.setMood(this.currentMood, motionGroups);
+  }
+
   setMoodIntensity(intensity: number): void {
     this.moodIntensity = Number.isFinite(intensity) ? Math.max(0, Math.min(1, intensity)) : 0.7;
   }
@@ -2385,7 +2710,14 @@ export class Live2dWebglRenderer {
   }
 
   setViewerTransform(transform: AvatarViewerTransform): void {
-    this.viewerTransform = clampViewerTransform(transform);
+    const safeTransform = clampViewerTransform(transform);
+    if (
+      Number.isFinite(safeTransform.scale) &&
+      Number.isFinite(safeTransform.offsetX) &&
+      Number.isFinite(safeTransform.offsetY)
+    ) {
+      this.viewerTransform = safeTransform;
+    }
   }
 
   setTopSafeInsetRatio(ratio: number): void {
@@ -2520,6 +2852,7 @@ export class Live2dWebglRenderer {
       this.rafId = null;
     }
     this.canvas.removeEventListener('webglcontextlost', this.handleContextLost, false);
+    this.canvas.removeEventListener('webglcontextrestored', this.handleContextRestored, false);
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
 

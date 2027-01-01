@@ -79,6 +79,7 @@ export class VrmAvatarAdapter implements AvatarAdapter {
         maxDpr: context.settings.maxDpr,
         autoBlink: context.settings.autoBlink,
         idleEyeMovement: context.settings.idleEyeMovement,
+        preserveDrawingBuffer: context.preserveDrawingBuffer,
         onContextLost: () => {
           if (this.disposed || !this.container || !this.pack || !this.mountContext) return;
           this.renderer?.dispose();

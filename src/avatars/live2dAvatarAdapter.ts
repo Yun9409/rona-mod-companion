@@ -2,6 +2,7 @@ import type {
   AvatarHitRegion,
   AvatarPackRecord,
   AvatarViewerTransform,
+  Live2dMoodBinding,
   MoodKey,
 } from '../types/companion.ts';
 import {
@@ -126,6 +127,7 @@ export class Live2dAvatarAdapter implements AvatarAdapter {
         autoBlink: context.settings.autoBlink,
         idleEyeMovement: context.settings.idleEyeMovement,
         physicsEnabled: context.settings.physicsEnabled,
+        preserveDrawingBuffer: context.preserveDrawingBuffer,
         onRuntimeIssue: (issueStatus) => {
           if (!this.disposed) {
             context.onStatusChange?.(issueStatus);
@@ -211,6 +213,14 @@ export class Live2dAvatarAdapter implements AvatarAdapter {
   setMood(moodKey: string): void {
     const motionGroups = this.pack?.live2dMeta?.motionGroups ?? {};
     this.renderer?.setMood(moodKey, motionGroups);
+  }
+
+  updateMoodBindings(moodBindings: Record<string, Live2dMoodBinding>): void {
+    if (this.pack) {
+      this.pack = { ...this.pack, moodBindings };
+    }
+    const motionGroups = this.pack?.live2dMeta?.motionGroups ?? {};
+    this.renderer?.updateMoodBindings(moodBindings, motionGroups);
   }
 
   setMoodIntensity(intensity: number): void {

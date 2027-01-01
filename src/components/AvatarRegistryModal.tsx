@@ -711,6 +711,7 @@ export const AvatarRegistryModal: React.FC<AvatarRegistryModalProps> = ({
           existingLabels: pack.gimmickDisplayLabels,
           existingBindings: pack.moodBindings,
           keyTxtEntries: pack.live2dMeta.keyTxtEntries,
+          cdi3ParameterDisplayNames: pack.live2dMeta.cdi3Meta?.parameterDisplayNames,
           runtime: llmRuntime,
         });
         await storage.updateAvatarPackMeta(pack.id, {
@@ -757,17 +758,38 @@ export const AvatarRegistryModal: React.FC<AvatarRegistryModalProps> = ({
           expressions: editingPack.live2dMeta.expressions,
           entries,
           existingLabels: editingPack.gimmickDisplayLabels,
+          cdi3ParameterDisplayNames: editingPack.live2dMeta.cdi3Meta?.parameterDisplayNames,
         });
+        const mergedEntries = [...entries];
+        const seenMerged = new Set(
+          entries.map((item) => `${item.normalizedHotkey}|${item.rawDescription.toLowerCase()}`)
+        );
+        for (const prev of editingPack.live2dMeta.keyTxtEntries ?? []) {
+          const dedup = `${prev.normalizedHotkey}|${prev.rawDescription.toLowerCase()}`;
+          if (!seenMerged.has(dedup)) {
+            seenMerged.add(dedup);
+            mergedEntries.push(prev);
+          }
+        }
+        const prevDetectedFiles = editingPack.live2dMeta.detectedKeyTxtFiles ?? [];
+        const nextDetectedFiles = prevDetectedFiles.includes(file.name)
+          ? prevDetectedFiles
+          : [...prevDetectedFiles, file.name];
         const nextBindings = inferLive2dMoodBindingsFromLabels({
           expressions: editingPack.live2dMeta.expressions,
           motionGroups: editingPack.live2dMeta.motionGroups,
           quickActions: applied.quickActions,
           displayLabels: applied.displayLabels,
-          keyTxtEntries: entries,
+          keyTxtEntries: mergedEntries,
           existingBindings: editingPack.moodBindings,
           overwriteExisting: false,
         });
         await storage.updateAvatarPackMeta(editingPack.id, {
+          live2dMeta: {
+            ...editingPack.live2dMeta,
+            keyTxtEntries: mergedEntries,
+            detectedKeyTxtFiles: nextDetectedFiles,
+          },
           live2dQuickActions: applied.quickActions,
           gimmickDisplayLabels: applied.displayLabels,
           moodBindings: nextBindings,
@@ -1202,7 +1224,7 @@ export const AvatarRegistryModal: React.FC<AvatarRegistryModalProps> = ({
         <input
           ref={keyTxtInputRef}
           type="file"
-          accept=".txt,text/plain"
+          accept=".txt,.md,.csv,.ini,text/plain,text/markdown,text/csv"
           className="hidden"
           onChange={handleImportKeyTxtFile}
         />

@@ -22,11 +22,15 @@ import {
 } from '../src/avatars/live2dPackParser.ts';
 import {
   Live2dExpressionManager,
+  applySafeParamValue,
+  applySafePartOpacity,
   computeEmotionIntensityParams,
   computeGpuSafeTextureDimensions,
   computeLive2dProjection,
   computeModelVertexBounds,
+  detectAndRecoverAbnormalInvisibleFrame,
   evaluateLive2dFramingCalibration,
+  evaluateMotionCurve,
   normalizeVtsInitialViewerTransform,
   parseExp3JsonText,
   releaseCubismResources,
@@ -58,6 +62,7 @@ import {
 import {
   DEFAULT_TOUCH_COOLDOWN_MS,
   ReservedAvatarAdapter,
+  buildAvatarMountKey,
   clampViewerTransform,
   computeTypingLipSyncLevel,
   evaluateAvatarGesture,
@@ -76,12 +81,20 @@ import {
 import {
   applyKeyTxtEntriesToQuickActions,
   decodeKeyTxtBytes,
+  expandEquivalentHotkeys,
+  extractKeyTxtEntriesFromZipFiles,
   inferLive2dMoodBindingsFromLabels,
+  normalizeHotkeySpec,
   parseGimmickKeyTxt,
   resolveGimmickDisplayLabel,
   translateGimmickLabelOffline,
   translatePackGimmickLabels,
 } from '../src/services/gimmickLabelService.ts';
+import {
+  COMPANION_OVERLAY_ALLOWED_ACTIONS,
+  createDesktopOverlayBridge,
+  sanitizeCompanionOverlayRequest,
+} from '../src/services/desktopOverlayBridge.ts';
 import { createAvatarAdapter } from '../src/avatars/avatarFactory.ts';
 import {
   SpinePackValidationError,
@@ -546,7 +559,7 @@ test('manifest.json: enforces 6 minimal permissions and excludes models permissi
 
   assert.equal(manifest.schemaVersion, '1.0');
   assert.equal(manifest.id, 'rona-mod-companion');
-  assert.equal(manifest.version, '1.3.3');
+  assert.equal(manifest.version, '1.3.4');
   assert.equal(manifest.entry, 'index.html');
   assert.equal(manifest.mode, 'workspace-tile');
   assert.equal(manifest.repo, 'Yun9409/rona-mod-companion');
@@ -2499,4 +2512,529 @@ test('v1.3.3 regression 5: top speech bubble framing headroom lowers fitScale an
   assert.ok(zoomed.scaleY > topBubbleProj.scaleY);
   assert.ok(zoomed.offsetX > topBubbleProj.offsetX);
   assert.ok(zoomed.offsetY > topBubbleProj.offsetY);
+});
+
+function encodeUtf16Le(text, withBom = true) {
+  const out = new Uint8Array((withBom ? 2 : 0) + text.length * 2);
+  let off = 0;
+  if (withBom) {
+    out[0] = 0xff;
+    out[1] = 0xfe;
+    off = 2;
+  }
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    out[off + i * 2] = code & 0xff;
+    out[off + i * 2 + 1] = (code >> 8) & 0xff;
+  }
+  return out;
+}
+
+function encodeUtf16Be(text, withBom = true) {
+  const out = new Uint8Array((withBom ? 2 : 0) + text.length * 2);
+  let off = 0;
+  if (withBom) {
+    out[0] = 0xfe;
+    out[1] = 0xff;
+    off = 2;
+  }
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    out[off + i * 2] = (code >> 8) & 0xff;
+    out[off + i * 2 + 1] = code & 0xff;
+  }
+  return out;
+}
+
+test('v1.3.4 regression 1: universal key file format matrix (37-entry single line, tabular, brackets, tight, reversed, symbols, multi-encoding, zip formats)', () => {
+  // 1) Single-line concatenated 37 entries including Ctrl+F10..F12 and tight symbol `Ctrl+F！`
+  const singleLineEntries = [
+    'Ctrl+1脸红',
+    'Ctrl+2开心',
+    'Ctrl+3哭泣',
+    'Ctrl+4生气',
+    'Ctrl+5惊讶',
+    'Ctrl+6默认',
+    'Ctrl+7黑脸',
+    'Ctrl+8流汗',
+    'Ctrl+9星星眼',
+    'Ctrl+0爱心眼',
+    'Ctrl+F1外套关闭',
+    'Ctrl+F2长发关闭',
+    'Ctrl+F3猫耳开',
+    'Ctrl+F4兔耳开',
+    'Ctrl+F5翅膀打开',
+    'Ctrl+F6尾巴打开',
+    'Ctrl+F7光环打开',
+    'Ctrl+F8眼镜打开',
+    'Ctrl+F9帽子打开',
+    'Ctrl+F10贝雷帽',
+    'Ctrl+F11双马尾',
+    'Ctrl+F12水印关闭',
+    'Ctrl+A害羞',
+    'Ctrl+B眯眼',
+    'Ctrl+C眨眼',
+    'Ctrl+D吐舌',
+    'Ctrl+E鼓嘴',
+    'Ctrl+F！',
+    'Ctrl+G?',
+    'Ctrl+H♥',
+    'Ctrl+I★',
+    'Ctrl+J😭',
+    'Ctrl+K手势游戏机',
+    'Ctrl+L拿电话',
+    'Ctrl+M举手',
+    'Ctrl+N比心',
+    'Ctrl+O咖啡',
+  ];
+  assert.equal(singleLineEntries.length, 37);
+  const singleLineText = singleLineEntries.join('');
+  const parsedSingleLine = parseGimmickKeyTxt(singleLineText, 'key.txt');
+  assert.equal(parsedSingleLine.length, 37);
+  assert.equal(parsedSingleLine.find((e) => e.normalizedHotkey === 'ctrl+f10')?.rawDescription, '贝雷帽');
+  assert.equal(parsedSingleLine.find((e) => e.normalizedHotkey === 'ctrl+f11')?.rawDescription, '双马尾');
+  assert.equal(parsedSingleLine.find((e) => e.normalizedHotkey === 'ctrl+f12')?.rawDescription, '水印关闭');
+  const exclEntry = parsedSingleLine.find((e) => e.normalizedHotkey === 'ctrl+f');
+  assert.equal(exclEntry?.rawDescription, '！');
+  assert.equal(exclEntry?.koreanLabel, '느낌표');
+  assert.equal(parsedSingleLine.find((e) => e.normalizedHotkey === 'ctrl+g')?.koreanLabel, '물음표');
+  assert.equal(parsedSingleLine.find((e) => e.normalizedHotkey === 'ctrl+h')?.koreanLabel, '하트');
+  assert.equal(parsedSingleLine.find((e) => e.normalizedHotkey === 'ctrl+i')?.koreanLabel, '별');
+  assert.equal(parsedSingleLine.find((e) => e.normalizedHotkey === 'ctrl+j')?.rawDescription, '😭');
+
+  // 2) Multi-column tabular rows (tabs, semicolons, pipes, multi-space)
+  const tabularText = [
+    'F1\t脸红\tF2\t开心',
+    'F3 哭泣; F4 生气; F5 惊讶',
+    'F6 默认 | F7 眼镜 | F8 猫耳',
+    'F9 翅膀    F10 光环',
+  ].join('\n');
+  const parsedTab = parseGimmickKeyTxt(tabularText, 'controls.txt');
+  assert.equal(parsedTab.length, 10);
+  assert.equal(parsedTab.find((e) => e.normalizedHotkey === 'f1')?.koreanLabel, '볼 붉히기');
+  assert.equal(parsedTab.find((e) => e.normalizedHotkey === 'f4')?.koreanLabel, '화남');
+  assert.equal(parsedTab.find((e) => e.normalizedHotkey === 'f10')?.koreanLabel, '헤일로');
+
+  // 3) Brackets, numbered lists, tight non-spaced, reversed, modifier variants, dividers/headers skipped
+  const mixedText = [
+    '========',
+    '// comment line',
+    '[표정 목록]',
+    '[Ctrl+F1] 脸红',
+    '【F2】 开心',
+    '1. LeftControl + LeftShift - Numpad3 星星眼',
+    '2) Alt & Alpha4 哭泣',
+    '• Win+5 惊讶',
+    'F6默认',
+    'E外套',
+    '화남 표정: RightControl+F7',
+    '고양이 귀 [Cmd+F8]',
+    '---',
+  ].join('\n');
+  const parsedMixed = parseGimmickKeyTxt(mixedText, 'guide.md');
+  assert.equal(parsedMixed.length, 9);
+  assert.equal(parsedMixed.find((e) => e.normalizedHotkey === 'ctrl+f1')?.koreanLabel, '볼 붉히기');
+  assert.equal(parsedMixed.find((e) => e.normalizedHotkey === 'f2')?.koreanLabel, '기쁨');
+  assert.equal(parsedMixed.find((e) => e.normalizedHotkey === 'ctrl+shift+n3')?.koreanLabel, '별 눈');
+  assert.equal(parsedMixed.find((e) => e.normalizedHotkey === 'alt+4')?.koreanLabel, '울기');
+  assert.equal(parsedMixed.find((e) => e.normalizedHotkey === 'meta+5')?.koreanLabel, '놀람');
+  assert.equal(parsedMixed.find((e) => e.normalizedHotkey === 'f6')?.koreanLabel, '기본');
+  assert.equal(parsedMixed.find((e) => e.normalizedHotkey === 'e')?.koreanLabel, '겉옷');
+  assert.equal(parsedMixed.find((e) => e.normalizedHotkey === 'ctrl+f7')?.rawDescription, '화남 표정');
+  assert.equal(parsedMixed.find((e) => e.normalizedHotkey === 'meta+f8')?.rawDescription, '고양이 귀');
+
+  // 4) Encoding auto-decoder: UTF-16LE (BOM & BOM-less), UTF-16BE (BOM & BOM-less), GB18030, Shift-JIS, EUC-KR
+  const utf16Sample = 'Ctrl+F1 脸红\nCtrl+F2 开心';
+  assert.equal(decodeKeyTxtBytes(encodeUtf16Le(utf16Sample, true)), utf16Sample);
+  assert.equal(decodeKeyTxtBytes(encodeUtf16Le(utf16Sample, false)), utf16Sample);
+  assert.equal(decodeKeyTxtBytes(encodeUtf16Be(utf16Sample, true)), utf16Sample);
+  assert.equal(decodeKeyTxtBytes(encodeUtf16Be(utf16Sample, false)), utf16Sample);
+
+  // GB18030 bytes for `Ctrl+F1 脸红\nCtrl+F2 开心` (`脸`=C1 B3, `红`=BA EC, `开`=BF AA, `心`=D0 C4)
+  const gb18030Bytes = new Uint8Array([
+    ...utf8Bytes('Ctrl+F1 '),
+    0xc1, 0xb3, 0xba, 0xec,
+    0x0a,
+    ...utf8Bytes('Ctrl+F2 '),
+    0xbf, 0xaa, 0xd0, 0xc4,
+  ]);
+  assert.equal(decodeKeyTxtBytes(gb18030Bytes), 'Ctrl+F1 脸红\nCtrl+F2 开心');
+
+  // Shift-JIS bytes for `Ctrl+F1 赤面\nCtrl+F2 ウインク` (`赤`=90 D4, `面`=96 CA, `ウ`=83 45, `イ`=83 43, `ン`=83 93, `ク`=83 4E)
+  const sjisBytes = new Uint8Array([
+    ...utf8Bytes('Ctrl+F1 '),
+    0x90, 0xd4, 0x96, 0xca,
+    0x0a,
+    ...utf8Bytes('Ctrl+F2 '),
+    0x83, 0x45, 0x83, 0x43, 0x83, 0x93, 0x83, 0x4e,
+  ]);
+  assert.equal(decodeKeyTxtBytes(sjisBytes), 'Ctrl+F1 赤面\nCtrl+F2 ウインク');
+
+  // EUC-KR bytes for `Ctrl+F1 표정 기쁨\nCtrl+F2 표정 슬픔` (`표`=C7 A5, `정`=C1 A4, `기`=B1 E2, `쁨`=BB DD, `슬`=BD BD, `픔`=C7 C4)
+  const eucKrBytes = new Uint8Array([
+    ...utf8Bytes('Ctrl+F1 '),
+    0xc7, 0xa5, 0xc1, 0xa4, 0x20, 0xb1, 0xe2, 0xbb, 0xdd,
+    0x0a,
+    ...utf8Bytes('Ctrl+F2 '),
+    0xc7, 0xa5, 0xc1, 0xa4, 0x20, 0xbd, 0xbd, 0xc7, 0xc4,
+  ]);
+  assert.equal(decodeKeyTxtBytes(eucKrBytes), 'Ctrl+F1 표정 기쁨\nCtrl+F2 표정 슬픔');
+
+  // 5) ZIP auto-discovery supports .md, .csv, .ini (>=2 entries) while excluding LICENSE & CHANGELOG
+  const zipMap = new Map([
+    ['model/LICENSE.txt', utf8Bytes('Ctrl+F1 fake1\nCtrl+F2 fake2')],
+    ['model/CHANGELOG.md', utf8Bytes('Ctrl+F3 fake3\nCtrl+F4 fake4')],
+    ['model/hotkeys.csv', utf8Bytes('Ctrl+1,脸红\nCtrl+2,开心')],
+    ['model/shortcuts.ini', utf8Bytes('F3=哭泣\nF4=生气')],
+    ['model/notes.md', utf8Bytes('Only one F9 line')],
+  ]);
+  const extracted = extractKeyTxtEntriesFromZipFiles(zipMap, 'model', true);
+  assert.ok(extracted.detectedFiles.includes('model/hotkeys.csv'));
+  assert.ok(extracted.detectedFiles.includes('model/shortcuts.ini'));
+  assert.equal(extracted.detectedFiles.includes('model/LICENSE.txt'), false);
+  assert.equal(extracted.detectedFiles.includes('model/CHANGELOG.md'), false);
+  assert.equal(extracted.detectedFiles.includes('model/notes.md'), false);
+  assert.equal(extracted.entries.length, 4);
+});
+
+test('v1.3.4 regression 2: 4-stage hotkey cross-matching, existing label protection, LLM mood extraction, and 6-mood mapping across naming schemes', async () => {
+  // Stage 2 equivalent expansion check
+  assert.ok(expandEquivalentHotkeys('ctrl+1').includes('ctrl+n1'));
+  assert.ok(expandEquivalentHotkeys('ctrl+n1').includes('ctrl+1'));
+  assert.ok(expandEquivalentHotkeys('ctrl+alpha1').includes('ctrl+n1'));
+  assert.ok(expandEquivalentHotkeys('rightmousebutton').includes('rt'));
+  assert.ok(expandEquivalentHotkeys('leftmousebutton').includes('lt'));
+  assert.equal(normalizeHotkeySpec('LeftControl + Numpad3'), 'ctrl+n3');
+
+  const keyEntries = parseGimmickKeyTxt(
+    [
+      'Ctrl+1 脸红',
+      'Ctrl+2 开心',
+      'Ctrl+3 哭泣',
+      'Ctrl+4 生气',
+      'Ctrl+5 ！',
+      'Ctrl+6 默认',
+      'E 外套',
+      'RightMouseButton 眨眼',
+      'LeftMouseButton 挥手',
+    ].join('\n'),
+    'key.txt'
+  );
+
+  const expressions = [
+    { name: '01', file: 'exp/01.exp3.json' },
+    { name: 'exp_a', file: 'exp/exp_a.exp3.json' },
+    { name: 'F3', file: 'exp/F3.exp3.json' },
+    { name: 'angry_04', file: 'exp/angry_04.exp3.json' },
+    { name: 'F5', file: 'exp/F5.exp3.json' },
+    { name: 'N6', file: 'exp/N6.exp3.json' },
+    { name: 'E', file: 'exp/E.exp3.json' },
+    { name: 'RT', file: 'exp/RT.exp3.json' },
+    { name: 'LT', file: 'exp/LT.exp3.json' },
+  ];
+
+  const actions = [
+    // Stage 2: LeftControl+N1 <-> Ctrl+1
+    { id: 'a1', label: '01', originalLabel: '01', category: 'expression', controlType: 'toggle', source: 'vtube', expressionName: '01', hotkeyHint: 'LeftControl+N1' },
+    // Stage 2: LeftControl+Alpha2 <-> Ctrl+2
+    { id: 'a2', label: 'exp_a', originalLabel: 'exp_a', category: 'expression', controlType: 'toggle', source: 'vtube', expressionName: 'exp_a', hotkeyHint: 'LeftControl+Alpha2' },
+    // Stage 2: LeftControl+Numpad3 <-> Ctrl+3
+    { id: 'a3', label: 'F3', originalLabel: 'F3', category: 'expression', controlType: 'toggle', source: 'vtube', expressionName: 'F3', hotkeyHint: 'LeftControl+Numpad3' },
+    // Stage 2: Ctrl+N4 <-> Ctrl+4
+    { id: 'a4', label: 'angry_04', originalLabel: 'angry_04', category: 'expression', controlType: 'toggle', source: 'vtube', expressionName: 'angry_04', hotkeyHint: 'Ctrl+N4' },
+    // Stage 2: Ctrl+N5 <-> Ctrl+5 (`！` -> `느낌표`)
+    { id: 'a5', label: 'F5', originalLabel: 'F5', category: 'expression', controlType: 'toggle', source: 'vtube', expressionName: 'F5', hotkeyHint: 'Ctrl+N5' },
+    // Stage 3: standalone `N6` matches `Ctrl+6`
+    { id: 'a6', label: 'N6', originalLabel: 'N6', category: 'expression', controlType: 'toggle', source: 'expression', expressionName: 'N6' },
+    // Stage 3: modifier-omitted `E` matches `LeftControl+E`
+    { id: 'a7', label: 'E', originalLabel: 'E', category: 'outfit', controlType: 'toggle', source: 'vtube', expressionName: 'E', hotkeyHint: 'LeftControl+E' },
+    // Stage 2: mouse button `RT` <-> `RightMouseButton`, `LT` <-> `LeftMouseButton`
+    { id: 'a8', label: 'RT', originalLabel: 'RT', category: 'expression', controlType: 'toggle', source: 'expression', expressionName: 'RT' },
+    { id: 'a9', label: 'LT', originalLabel: 'LT', category: 'expression', controlType: 'toggle', source: 'expression', expressionName: 'LT' },
+  ];
+
+  const applied = applyKeyTxtEntriesToQuickActions({
+    quickActions: actions,
+    expressions,
+    entries: keyEntries,
+  });
+
+  assert.equal(applied.matchedCount, 9);
+  assert.equal(applied.displayLabels.a1, '볼 붉히기');
+  assert.equal(applied.displayLabels['expr:01'], '볼 붉히기');
+  assert.equal(applied.displayLabels.a2, '기쁨');
+  assert.equal(applied.displayLabels.a3, '울기');
+  assert.equal(applied.displayLabels.a4, '화남');
+  assert.equal(applied.displayLabels.a5, '느낌표');
+  assert.equal(applied.displayLabels.a6, '기본');
+  assert.equal(applied.displayLabels.a7, '겉옷');
+  assert.equal(applied.displayLabels.a8, '윙크');
+  assert.equal(applied.displayLabels.a9, '손 흔들기');
+
+  // All 6 dialogue moods auto-mapped regardless of arbitrary .exp3.json filenames (`01`, `exp_a`, `F3`, `F5`, `N6`)
+  const bindings = inferLive2dMoodBindingsFromLabels({
+    expressions,
+    quickActions: applied.quickActions,
+    displayLabels: applied.displayLabels,
+    keyTxtEntries: keyEntries,
+  });
+  assert.equal(bindings.shy?.expressionName, '01');
+  assert.equal(bindings.happy?.expressionName, 'exp_a');
+  assert.equal(bindings.sad?.expressionName, 'F3');
+  assert.equal(bindings.angry?.expressionName, 'angry_04');
+  assert.equal(bindings.surprised?.expressionName, 'F5');
+  assert.equal(bindings.neutral?.expressionName, 'N6');
+
+  // Existing meaningful display label protection when offline fallback cannot translate a key code
+  const protectedActions = [
+    { id: 'exp-F1', label: 'F1', originalLabel: 'F1', category: 'expression', controlType: 'toggle', source: 'expression', expressionName: 'F1' },
+    { id: 'exp-X1', label: 'CustomUniqueProp', originalLabel: 'CustomUniqueProp', category: 'prop', controlType: 'toggle', source: 'expression', expressionName: 'CustomUniqueProp' },
+  ];
+  const protectedRes = await translatePackGimmickLabels({
+    quickActions: protectedActions,
+    expressions: [
+      { name: 'F1', file: 'F1.exp3.json' },
+      { name: 'CustomUniqueProp', file: 'CustomUniqueProp.exp3.json' },
+    ],
+    existingLabels: {
+      'exp-F1': '수줍은 홍조',
+      'expr:F1': '수줍은 홍조',
+      'exp-X1': '특수 소품',
+      'expr:CustomUniqueProp': '특수 소품',
+    },
+    llmChatFn: async () => {
+      throw new Error('offline');
+    },
+  });
+  assert.equal(protectedRes.displayLabels['exp-F1'], '수줍은 홍조');
+  assert.equal(protectedRes.displayLabels['expr:F1'], '수줍은 홍조');
+  assert.equal(protectedRes.displayLabels['exp-X1'], '특수 소품');
+
+  // LLM batch translation uses keyTxt rawDescription and applies returned 6-mood candidates
+  let capturedLlmInput = '';
+  const llmRes = await translatePackGimmickLabels({
+    quickActions: [
+      { id: 'exp-F1', label: 'F1', originalLabel: 'F1', category: 'expression', controlType: 'toggle', source: 'expression', expressionName: 'F1' },
+    ],
+    expressions: [{ name: 'F1', file: 'F1.exp3.json' }],
+    keyTxtEntries: parseGimmickKeyTxt('Ctrl+F1 神秘星光'),
+    llmChatFn: async (req) => {
+      capturedLlmInput = req.messages[0].content;
+      return {
+        text: JSON.stringify({
+          labels: { 'exp-F1': '신비한 별빛' },
+          moods: { happy: 'exp-F1' },
+        }),
+      };
+    },
+  });
+  assert.ok(capturedLlmInput.includes('神秘星光'));
+  assert.equal(llmRes.usedLlm, true);
+  assert.equal(llmRes.displayLabels['exp-F1'], '신비한 별빛');
+  assert.equal(llmRes.moodBindings.happy?.expressionName, 'F1');
+});
+
+test('v1.3.4 regression 3: Live2D NaN/Infinity guards, mount-key stability against metadata edits, and abnormal invisible frame recovery', () => {
+  // 1) applySafeParamValue blocks NaN / Infinity / -Infinity and preserves valid values
+  const paramStore = {
+    count: 2,
+    ids: ['ParamAngleX', 'ParamEyeLOpen'],
+    minimumValues: new Float32Array([-30, 0]),
+    maximumValues: new Float32Array([30, 1]),
+    defaultValues: new Float32Array([0, 1]),
+    values: new Float32Array([5, 0.8]),
+  };
+  const paramMap = new Map([
+    ['ParamAngleX', 0],
+    ['ParamEyeLOpen', 1],
+  ]);
+  assert.equal(applySafeParamValue(paramStore, paramMap, 'ParamAngleX', Number.NaN, 'set'), false);
+  assert.equal(applySafeParamValue(paramStore, paramMap, 'ParamAngleX', Number.POSITIVE_INFINITY, 'add'), false);
+  assert.equal(applySafeParamValue(paramStore, paramMap, 'ParamEyeLOpen', Number.NEGATIVE_INFINITY, 'mul'), false);
+  assert.equal(paramStore.values[0], 5);
+  assert.ok(Math.abs(paramStore.values[1] - 0.8) < 1e-6);
+  assert.equal(applySafeParamValue(paramStore, paramMap, 'ParamAngleX', 120, 'set'), true);
+  assert.equal(paramStore.values[0], 30);
+
+  // applySafePartOpacity & evaluateMotionCurve & computeLive2dProjection finiteness guards
+  const parts = { count: 2, ids: ['PartBody', 'PartHead'], opacities: new Float32Array([1, 1]) };
+  const partMap = new Map([['PartBody', 0], ['PartHead', 1]]);
+  assert.equal(applySafePartOpacity(parts, partMap, 'PartBody', Number.NaN), false);
+  assert.equal(parts.opacities[0], 1);
+  assert.equal(evaluateMotionCurve([0, Number.NaN, 0, 1, 1], 0.5), null);
+  assert.equal(evaluateMotionCurve([0, 0, 0, 1, 1], Number.NaN), null);
+  const safeProj = computeLive2dProjection({
+    canvasInfo: { CanvasWidth: Number.NaN, CanvasHeight: Number.POSITIVE_INFINITY, PixelsPerUnit: 0 },
+    viewportWidth: Number.NaN,
+    viewportHeight: 0,
+    viewerTransform: { scale: Number.NaN, offsetX: Number.POSITIVE_INFINITY, offsetY: Number.NEGATIVE_INFINITY },
+  });
+  assert.ok(Number.isFinite(safeProj.scaleX) && safeProj.scaleX > 0);
+  assert.ok(Number.isFinite(safeProj.scaleY) && safeProj.scaleY > 0);
+  assert.ok(Number.isFinite(safeProj.offsetX) && Number.isFinite(safeProj.offsetY));
+
+  // 2) Mount key stays identical when updatedAt, viewerTransform, gimmickDisplayLabels, or moodBindings change
+  const baseLive2dPack = {
+    id: 'pack-live2d-1',
+    name: 'Demo',
+    avatarType: 'live2d',
+    createdAt: '2027-01-01T00:00:00Z',
+    updatedAt: '2027-01-01T00:00:00Z',
+    totalBytes: 1024,
+    oversizeWarning: false,
+    archiveBlobKey: 'companion:blob:item:1',
+    live2dMeta: {
+      modelJsonPath: 'model/demo.model3.json',
+      moc3Path: 'model/demo.moc3',
+      texturePaths: ['model/tex.png'],
+      expressions: [],
+      motionGroups: {},
+      warnings: [],
+      fileCount: 3,
+    },
+    viewerTransform: { scale: 1, offsetX: 0, offsetY: 0 },
+    gimmickDisplayLabels: {},
+    moodBindings: {},
+  };
+  const keyBase = buildAvatarMountKey(baseLive2dPack, 1, 1);
+  const keyAfterMetaEdit = buildAvatarMountKey(
+    {
+      ...baseLive2dPack,
+      updatedAt: '2027-01-02T12:00:00Z',
+      viewerTransform: { scale: 1.4, offsetX: 0.12, offsetY: -0.08 },
+      gimmickDisplayLabels: { 'exp-F1': '볼 붉히기' },
+      moodBindings: { shy: { expressionName: 'F1' } },
+    },
+    1,
+    1
+  );
+  assert.equal(keyAfterMetaEdit, keyBase);
+
+  // Mount key MUST change when archiveBlobKey, modelJsonPath, id, or cubismCoreVersion changes
+  assert.notEqual(
+    buildAvatarMountKey({ ...baseLive2dPack, archiveBlobKey: 'companion:blob:item:2' }, 1, 1),
+    keyBase
+  );
+  assert.notEqual(
+    buildAvatarMountKey(
+      { ...baseLive2dPack, live2dMeta: { ...baseLive2dPack.live2dMeta, modelJsonPath: 'alt/alt.model3.json' } },
+      1,
+      1
+    ),
+    keyBase
+  );
+  assert.notEqual(buildAvatarMountKey(baseLive2dPack, 2, 1), keyBase);
+
+  // 3) Abnormal all-zero PartOpacity / zero visible drawables recovery guard
+  const defaultPartOpacities = new Float32Array([1, 1]);
+  const zeroedParts = { count: 2, ids: ['PartBody', 'PartHead'], opacities: new Float32Array([0, 0]) };
+  const invisibleDrawables = {
+    count: 2,
+    dynamicFlags: new Uint8Array([0x01, 0x01]),
+    opacities: new Float32Array([0, 0]),
+    indices: [new Uint16Array([0, 1, 2]), new Uint16Array([0, 1, 2])],
+  };
+
+  // Explicit user quick hide override active -> guard must NOT override user intent
+  const skipped = detectAndRecoverAbnormalInvisibleFrame({
+    drawables: invisibleDrawables,
+    parts: zeroedParts,
+    defaultPartOpacities,
+    hasExplicitUserOverrides: true,
+    hadVisibleFramePreviously: true,
+  });
+  assert.equal(skipped.abnormal, false);
+  assert.equal(zeroedParts.opacities[0], 0);
+
+  // Regular touch/motion playback (no explicit user override) -> immediately recovers defaultPartOpacities
+  const recovered = detectAndRecoverAbnormalInvisibleFrame({
+    drawables: invisibleDrawables,
+    parts: zeroedParts,
+    defaultPartOpacities,
+    hasExplicitUserOverrides: false,
+    hadVisibleFramePreviously: true,
+  });
+  assert.equal(recovered.abnormal, true);
+  assert.equal(recovered.recoveredParts, true);
+  assert.equal(zeroedParts.opacities[0], 1);
+  assert.equal(zeroedParts.opacities[1], 1);
+});
+
+test('v1.3.4 regression 4: desktopOverlayBridge unsupported false fallback and strict allowed action whitelist', async () => {
+  // 1) Unsupported (web/mobile) environment returns supported=false cleanly on timeout
+  const silentBridge = createDesktopOverlayBridge({
+    postMessage: () => {},
+    addMessageListener: () => () => {},
+  });
+  try {
+    const res = await silentBridge.ping(40);
+    assert.equal(res.supported, false);
+  } finally {
+    silentBridge.dispose();
+  }
+
+  // 2) Null transport immediately returns supported=false
+  const noTransportBridge = createDesktopOverlayBridge(null);
+  try {
+    const res = await noTransportBridge.ping(40);
+    assert.equal(res.supported, false);
+  } finally {
+    noTransportBridge.dispose();
+  }
+
+  // 3) Allowed action whitelist & security field blocking
+  assert.equal(COMPANION_OVERLAY_ALLOWED_ACTIONS.length, 11);
+  assert.equal(sanitizeCompanionOverlayRequest('open-url', { url: 'https://evil.example' }).ok, false);
+  assert.equal(sanitizeCompanionOverlayRequest('exec-script', { script: 'alert(1)' }).ok, false);
+  assert.equal(
+    sanitizeCompanionOverlayRequest('sync-state', { mood: 'happy', url: 'https://evil.example' }).ok,
+    false
+  );
+  assert.equal(
+    sanitizeCompanionOverlayRequest('open', { syncState: { script: 'alert(1)' } }).ok,
+    false
+  );
+
+  // Valid request round-trip with mock PC desktop host
+  let messageHandler = null;
+  const mockHostBridge = createDesktopOverlayBridge({
+    postMessage: (msg) => {
+      if (msg && msg.type === 'rona-desktop-companion:ping') {
+        messageHandler?.({
+          data: {
+            type: 'rona-desktop-companion:response',
+            action: 'ping',
+            requestId: msg.requestId,
+            ok: true,
+            data: {
+              supported: true,
+              state: {
+                open: false,
+                alwaysOnTop: true,
+                roaming: false,
+                roamingPaused: false,
+                clickThroughLocked: false,
+                bounds: { width: 360, height: 480 },
+              },
+            },
+          },
+        });
+      }
+    },
+    addMessageListener: (h) => {
+      messageHandler = h;
+      return () => {
+        messageHandler = null;
+      };
+    },
+  });
+  try {
+    const pingOk = await mockHostBridge.ping(120);
+    assert.equal(pingOk.supported, true);
+    assert.equal(pingOk.state?.bounds.width, 360);
+    const badRes = await mockHostBridge.invoke('open', { url: 'https://evil.example' });
+    assert.equal(badRes.ok, false);
+  } finally {
+    mockHostBridge.dispose();
+  }
 });

@@ -926,6 +926,7 @@ export function parseLive2dFromZipIndex(
     quickActions: rawQuickActions,
     expressions,
     entries: discoveredKeyTxt.entries,
+    cdi3ParameterDisplayNames: cdi3Meta?.parameterDisplayNames,
   });
   const quickActions = keyTxtApplied.quickActions;
   const suggestedGimmickLabels =

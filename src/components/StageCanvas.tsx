@@ -3,10 +3,15 @@ import {
   AlertCircle,
   ChevronRight,
   FileAudio,
+  Footprints,
   ImagePlus,
+  Lock,
   Maximize2,
   MessageCircleHeart,
+  MousePointerClick,
   Move,
+  Pin,
+  PinOff,
   RotateCcw,
   Settings,
   SlidersHorizontal,
@@ -16,6 +21,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  buildAvatarMountKey,
   clampViewerTransform,
   evaluateAvatarGesture,
   type AvatarAdapter,
@@ -68,6 +74,17 @@ export interface StageCanvasProps {
   onSaveViewerTransform?: (packId: string, transform: AvatarViewerTransform) => void;
   onOpenAvatarRegistry: () => void;
   onOpenSettings: () => void;
+  overlayMode?: boolean;
+  overlayRoaming?: boolean;
+  overlayClickThroughLocked?: boolean;
+  overlayAlwaysOnTop?: boolean;
+  onOverlayToggleRoaming?: () => void;
+  onOverlayToggleClickThroughLock?: () => void;
+  onOverlayToggleAlwaysOnTop?: () => void;
+  onOverlayReturnToMain?: () => void;
+  onOverlayMoveBy?: (dx: number, dy: number) => void;
+  onOverlaySetClickThrough?: (ignore: boolean) => void;
+  onOverlayInteractionActiveChange?: (active: boolean) => void;
 }
 
 const LONG_PRESS_PET_MS = 380;
@@ -109,12 +126,42 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
   onSaveViewerTransform,
   onOpenAvatarRegistry,
   onOpenSettings,
+  overlayMode = false,
+  overlayRoaming = false,
+  overlayClickThroughLocked = false,
+  overlayAlwaysOnTop = true,
+  onOverlayToggleRoaming,
+  onOverlayToggleClickThroughLock,
+  onOverlayToggleAlwaysOnTop,
+  onOverlayReturnToMain,
+  onOverlayMoveBy,
+  onOverlaySetClickThrough,
+  onOverlayInteractionActiveChange,
 }) => {
   const stageContainerRef = useRef<HTMLDivElement | null>(null);
   const avatarMountRef = useRef<HTMLDivElement | null>(null);
   const topBubbleOverlayRef = useRef<HTMLDivElement | null>(null);
   const stageAudioInputRef = useRef<HTMLInputElement | null>(null);
   const adapterRef = useRef<AvatarAdapter | null>(null);
+  const avatarPackRef = useRef<AvatarPackRecord | null>(avatarPack);
+  avatarPackRef.current = avatarPack;
+
+  // Overlay drag, hover, and debounced click-through refs
+  const [overlayHovered, setOverlayHovered] = useState(false);
+  const [overlayDragging, setOverlayDragging] = useState(false);
+  const [overlayBubbleDismissed, setOverlayBubbleDismissed] = useState(false);
+  const overlayDragRef = useRef<{
+    pointerId: number;
+    startScreenX: number;
+    startScreenY: number;
+    lastScreenX: number;
+    lastScreenY: number;
+    moved: boolean;
+  } | null>(null);
+  const lastClickThroughIgnoreRef = useRef<boolean | null>(null);
+  const clickThroughDebounceTimerRef = useRef<number | null>(null);
+  const pixelProbeCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const pixelProbeBufRef = useRef<Uint8Array>(new Uint8Array(4));
 
   // Gesture & cooldown refs
   const lastTouchAtRef = useRef<number>(0);
@@ -149,7 +196,9 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
   const [runtimeStatus, setRuntimeStatus] = useState<AvatarRuntimeStatus>({ mode: 'empty' });
   const [bannerDismissed, setBannerDismissed] = useState(false);
   const [topSafeInsetRatio, setTopSafeInsetRatio] = useState<number>(() =>
-    !compactMode && settings.displayMode === 'bubble' ? DEFAULT_TOP_BUBBLE_SAFE_INSET_RATIO : 0
+    !overlayMode && !compactMode && settings.displayMode === 'bubble'
+      ? DEFAULT_TOP_BUBBLE_SAFE_INSET_RATIO
+      : 0
   );
   const topSafeInsetRatioRef = useRef<number>(topSafeInsetRatio);
   topSafeInsetRatioRef.current = topSafeInsetRatio;
@@ -285,8 +334,168 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
       if (viewerSaveTimerRef.current !== null) {
         window.clearTimeout(viewerSaveTimerRef.current);
       }
+      if (clickThroughDebounceTimerRef.current !== null) {
+        window.clearTimeout(clickThroughDebounceTimerRef.current);
+      }
     };
   }, [clearTouchRevertTimer, clearLookResetTimer, clearLongPressTimer]);
+
+  // Reset overlay bubble dismissal whenever new dialogue text arrives
+  useEffect(() => {
+    setOverlayBubbleDismissed(false);
+  }, [activeTextSource, queueIndex, isGenerating]);
+
+  // Notify overlay host to pause/resume roaming on hover, drag, or active bubble
+  const overlayBubbleVisible = overlayMode && !overlayBubbleDismissed && Boolean(displayedText);
+  useEffect(() => {
+    if (!overlayMode) return;
+    onOverlayInteractionActiveChange?.(overlayHovered || overlayDragging || overlayBubbleVisible);
+  }, [overlayMode, overlayHovered, overlayDragging, overlayBubbleVisible, onOverlayInteractionActiveChange]);
+
+  // Apply click-through lock state immediately when toggled
+  useEffect(() => {
+    if (!overlayMode || !onOverlaySetClickThrough) return;
+    if (overlayClickThroughLocked) {
+      if (clickThroughDebounceTimerRef.current !== null) {
+        window.clearTimeout(clickThroughDebounceTimerRef.current);
+        clickThroughDebounceTimerRef.current = null;
+      }
+      if (lastClickThroughIgnoreRef.current !== false) {
+        lastClickThroughIgnoreRef.current = false;
+        onOverlaySetClickThrough(false);
+      }
+    }
+  }, [overlayMode, overlayClickThroughLocked, onOverlaySetClickThrough]);
+
+  const scheduleOverlayClickThrough = useCallback(
+    (nextIgnore: boolean) => {
+      if (!overlayMode || !onOverlaySetClickThrough) return;
+      if (overlayClickThroughLocked && nextIgnore) return;
+
+      if (!nextIgnore) {
+        if (clickThroughDebounceTimerRef.current !== null) {
+          window.clearTimeout(clickThroughDebounceTimerRef.current);
+          clickThroughDebounceTimerRef.current = null;
+        }
+        if (lastClickThroughIgnoreRef.current !== false) {
+          lastClickThroughIgnoreRef.current = false;
+          onOverlaySetClickThrough(false);
+        }
+        return;
+      }
+
+      if (lastClickThroughIgnoreRef.current === true) return;
+      if (clickThroughDebounceTimerRef.current !== null) return;
+      clickThroughDebounceTimerRef.current = window.setTimeout(() => {
+        clickThroughDebounceTimerRef.current = null;
+        if (!overlayClickThroughLocked) {
+          lastClickThroughIgnoreRef.current = true;
+          onOverlaySetClickThrough(true);
+        }
+      }, 90);
+    },
+    [overlayMode, overlayClickThroughLocked, onOverlaySetClickThrough]
+  );
+
+  const probeOverlayPointOpaque = useCallback(
+    (clientX: number, clientY: number, eventTarget: EventTarget | null): boolean => {
+      if (overlayClickThroughLocked || overlayDragging) return true;
+      if (eventTarget instanceof HTMLElement && eventTarget.closest('[data-overlay-interactive="true"]')) {
+        return true;
+      }
+      const mountEl = avatarMountRef.current;
+      if (!mountEl) return false;
+
+      // 1) Probe WebGL / 2D canvas pixel alpha directly at pointer coordinates
+      const canvas = mountEl.querySelector('canvas');
+      if (canvas) {
+        const rect = canvas.getBoundingClientRect();
+        if (
+          rect.width > 0 &&
+          rect.height > 0 &&
+          clientX >= rect.left &&
+          clientX <= rect.right &&
+          clientY >= rect.top &&
+          clientY <= rect.bottom
+        ) {
+          const px = Math.max(0, Math.min(canvas.width - 1, Math.floor(((clientX - rect.left) / rect.width) * canvas.width)));
+          const py = Math.max(0, Math.min(canvas.height - 1, Math.floor(((clientY - rect.top) / rect.height) * canvas.height)));
+          try {
+            const gl = (canvas.getContext('webgl2') || canvas.getContext('webgl')) as WebGLRenderingContext | null;
+            if (gl && !gl.isContextLost()) {
+              const buf = pixelProbeBufRef.current;
+              gl.readPixels(px, Math.max(0, canvas.height - 1 - py), 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+              return buf[3] > 12;
+            }
+          } catch {
+            // Fall back to bounding box below
+          }
+          try {
+            const ctx2d = canvas.getContext('2d');
+            if (ctx2d) {
+              const alpha = ctx2d.getImageData(px, py, 1, 1).data[3];
+              return alpha > 12;
+            }
+          } catch {
+            // Fall back to bounding box below
+          }
+          return true;
+        }
+        return false;
+      }
+
+      // 2) Probe static / fallback image pixel alpha via reusable 1x1 offscreen canvas
+      const imgs = Array.from(mountEl.querySelectorAll('img'));
+      for (const img of imgs) {
+        const styleOpacity = Number.parseFloat(window.getComputedStyle(img).opacity || '1');
+        if (styleOpacity <= 0.05) continue;
+        const rect = img.getBoundingClientRect();
+        if (
+          rect.width <= 0 ||
+          rect.height <= 0 ||
+          clientX < rect.left ||
+          clientX > rect.right ||
+          clientY < rect.top ||
+          clientY > rect.bottom
+        ) {
+          continue;
+        }
+        if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+          try {
+            let probe = pixelProbeCanvasRef.current;
+            if (!probe) {
+              probe = document.createElement('canvas');
+              probe.width = 1;
+              probe.height = 1;
+              pixelProbeCanvasRef.current = probe;
+            }
+            const ctx = probe.getContext('2d', { willReadFrequently: true });
+            if (ctx) {
+              const sx = Math.max(
+                0,
+                Math.min(img.naturalWidth - 1, Math.floor(((clientX - rect.left) / rect.width) * img.naturalWidth))
+              );
+              const sy = Math.max(
+                0,
+                Math.min(img.naturalHeight - 1, Math.floor(((clientY - rect.top) / rect.height) * img.naturalHeight))
+              );
+              ctx.clearRect(0, 0, 1, 1);
+              ctx.drawImage(img, sx, sy, 1, 1, 0, 0, 1, 1);
+              const alpha = ctx.getImageData(0, 0, 1, 1).data[3];
+              if (alpha > 12) return true;
+              continue;
+            }
+          } catch {
+            return true;
+          }
+        }
+        return true;
+      }
+
+      return false;
+    },
+    [overlayClickThroughLocked, overlayDragging]
+  );
 
   // Clear temporary touch reaction whenever a new dialogue turn, character switch, or setting toggle occurs
   useEffect(() => {
@@ -297,7 +506,7 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
 
   // Measure top speech bubble height so Live2D framing reserves unobstructed headroom for head & face
   useEffect(() => {
-    if (compactMode || settings.displayMode !== 'bubble') {
+    if (overlayMode || compactMode || settings.displayMode !== 'bubble') {
       setTopSafeInsetRatio(0);
       return;
     }
@@ -324,7 +533,7 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
     if (stageContainerRef.current) ro.observe(stageContainerRef.current);
     if (topBubbleOverlayRef.current) ro.observe(topBubbleOverlayRef.current);
     return () => ro.disconnect();
-  }, [compactMode, settings.displayMode, displayedText, innerThought, settings.showInnerThought]);
+  }, [overlayMode, compactMode, settings.displayMode, displayedText, innerThought, settings.showInnerThought]);
 
   // Sync top safe inset ratio live to the mounted adapter
   useEffect(() => {
@@ -336,32 +545,39 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
     setBannerDismissed(false);
   }, [runtimeStatus.mode, runtimeStatus.message, avatarPack?.id]);
 
-  // Mount or remount adapter whenever avatar pack or runtime installation changes
+  const avatarMountKey = useMemo(
+    () => buildAvatarMountKey(avatarPack, cubismCoreVersion, spineRuntimeVersion),
+    [avatarPack, cubismCoreVersion, spineRuntimeVersion]
+  );
+
+  // Mount or remount adapter ONLY when actual model binary/path or runtime versions change
   useEffect(() => {
     let cancelled = false;
     const mountEl = avatarMountRef.current;
+    const activePack = avatarPackRef.current;
 
     if (adapterRef.current) {
       adapterRef.current.dispose();
       adapterRef.current = null;
     }
 
-    if (!mountEl || !avatarPack) {
+    if (!mountEl || !activePack) {
       setRuntimeStatus({ mode: 'empty' });
       return;
     }
 
-    const adapter = createAvatarAdapter(avatarPack.avatarType);
+    const adapter = createAvatarAdapter(activePack.avatarType);
     adapterRef.current = adapter;
     const storage = getCompanionStorage();
 
     void adapter
-      .mount(mountEl, avatarPack, {
+      .mount(mountEl, activePack, {
         readBlobBytes: (key) => storage.readBlobBytes(key),
         readCubismCoreBytes: () => storage.readCubismCoreBytes(),
         readSpineRuntimeBytes: () => storage.readSpineRuntimeBytes(),
         settings,
         topSafeInsetRatio: topSafeInsetRatioRef.current,
+        preserveDrawingBuffer: overlayMode,
         onStatusChange: (nextStatus) => {
           if (!cancelled) {
             setBannerDismissed(false);
@@ -426,9 +642,15 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
         adapterRef.current = null;
       }
     };
-    // Intentionally remount only when pack content or runtime installation changes
+    // Intentionally remount ONLY when actual binary/path or runtime versions change (never on updatedAt/labels/zoom/moodBindings)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [avatarPack?.id, avatarPack?.updatedAt, cubismCoreVersion, spineRuntimeVersion]);
+  }, [avatarMountKey, overlayMode]);
+
+  // Live moodBindings update without remounting the Live2D adapter
+  useEffect(() => {
+    if (!avatarPack || avatarPack.avatarType !== 'live2d' || !avatarPack.moodBindings) return;
+    adapterRef.current?.updateMoodBindings?.(avatarPack.moodBindings);
+  }, [avatarPack?.id, avatarPack?.avatarType, avatarPack?.moodBindings]);
 
   // Live mood & emotion intensity sync
   useEffect(() => {
@@ -590,13 +812,24 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
   const handlePointerMove = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
       updateLookAtFromClient(e.clientX, e.clientY);
+      if (overlayMode) {
+        const opaque = probeOverlayPointOpaque(e.clientX, e.clientY, e.target);
+        setOverlayHovered(opaque);
+        scheduleOverlayClickThrough(!opaque);
+      }
     },
-    [updateLookAtFromClient]
+    [updateLookAtFromClient, overlayMode, probeOverlayPointOpaque, scheduleOverlayClickThrough]
   );
 
   const handlePointerLeave = useCallback(() => {
     adapterRef.current?.setLookAt(0, 0);
-  }, []);
+    if (overlayMode) {
+      setOverlayHovered(false);
+      if (!overlayDragging) {
+        scheduleOverlayClickThrough(true);
+      }
+    }
+  }, [overlayMode, overlayDragging, scheduleOverlayClickThrough]);
 
   const handleWheelZoom = useCallback(
     (e: React.WheelEvent<HTMLDivElement>) => {
@@ -616,6 +849,25 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
   const handleAvatarPointerDown = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
       if (!avatarPack) return;
+      if (overlayMode) {
+        if (e.button !== 0) return;
+        try {
+          e.currentTarget.setPointerCapture(e.pointerId);
+        } catch {
+          // Ignore if pointer capture is unsupported
+        }
+        overlayDragRef.current = {
+          pointerId: e.pointerId,
+          startScreenX: e.screenX,
+          startScreenY: e.screenY,
+          lastScreenX: e.screenX,
+          lastScreenY: e.screenY,
+          moved: false,
+        };
+        setOverlayDragging(true);
+        scheduleOverlayClickThrough(false);
+        return;
+      }
       clearLookResetTimer();
       clearLongPressTimer();
       onUserInteraction?.();
@@ -706,11 +958,28 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
       onUserInteraction,
       updateLookAtFromClient,
       computeNormalizedCoords,
+      overlayMode,
+      scheduleOverlayClickThrough,
     ]
   );
 
   const handleAvatarPointerMove = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
+      if (overlayMode && overlayDragRef.current && overlayDragRef.current.pointerId === e.pointerId) {
+        const drag = overlayDragRef.current;
+        const dx = e.screenX - drag.lastScreenX;
+        const dy = e.screenY - drag.lastScreenY;
+        const totalDist = Math.hypot(e.screenX - drag.startScreenX, e.screenY - drag.startScreenY);
+        if (totalDist > 5) {
+          drag.moved = true;
+        }
+        if (drag.moved && (dx !== 0 || dy !== 0)) {
+          drag.lastScreenX = e.screenX;
+          drag.lastScreenY = e.screenY;
+          onOverlayMoveBy?.(dx, dy);
+        }
+        return;
+      }
       if (activePointersRef.current.has(e.pointerId)) {
         activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
       }
@@ -800,11 +1069,55 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
       computeNormalizedCoords,
       settings.touchReactionEnabled,
       isGenerating,
+      overlayMode,
+      onOverlayMoveBy,
     ]
   );
 
   const handleAvatarPointerUp = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
+      if (overlayMode && overlayDragRef.current && overlayDragRef.current.pointerId === e.pointerId) {
+        const drag = overlayDragRef.current;
+        overlayDragRef.current = null;
+        setOverlayDragging(false);
+        try {
+          if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+            e.currentTarget.releasePointerCapture(e.pointerId);
+          }
+        } catch {
+          // Ignore release failures
+        }
+        if (drag.moved) return;
+        // Short click on floating avatar triggers a touch reaction cleanly
+        if (!avatarPack || isGenerating || !settings.touchReactionEnabled) return;
+        const now = Date.now();
+        const coords = computeNormalizedCoords(e.clientX, e.clientY, e.currentTarget);
+        const hitMatch = adapterRef.current?.hitTest?.(coords.normX, coords.normY) ?? null;
+        const evaluated = evaluateAvatarGesture({
+          enabled: settings.touchReactionEnabled,
+          gesture: 'single-tap',
+          relativeY: coords.normY,
+          hitAreaMatch: hitMatch,
+          nowMs: now,
+          lastTouchAtMs: lastTouchAtRef.current,
+          recentTapTimestamps: recentTapTimestampsRef.current,
+          reactionIndex: touchCountRef.current,
+        });
+        recentTapTimestampsRef.current = evaluated.nextTapTimestamps;
+        if (evaluated.allowed && evaluated.reaction) {
+          lastTouchAtRef.current = evaluated.nextLastTouchAt;
+          touchCountRef.current += 1;
+          setOverlayBubbleDismissed(false);
+          setTouchReaction(evaluated.reaction);
+          adapterRef.current?.triggerGestureReaction?.(
+            evaluated.gesture,
+            evaluated.hitTarget.region,
+            evaluated.reaction.mood
+          );
+          scheduleReactionRevert(evaluated.reaction.durationMs);
+        }
+        return;
+      }
       activePointersRef.current.delete(e.pointerId);
       if (activePointersRef.current.size < 2) {
         pinchSessionRef.current = null;
@@ -895,11 +1208,16 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
       clearLookResetTimer,
       computeNormalizedCoords,
       scheduleReactionRevert,
+      overlayMode,
     ]
   );
 
   const handleAvatarPointerCancel = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
+      if (overlayMode && overlayDragRef.current && overlayDragRef.current.pointerId === e.pointerId) {
+        overlayDragRef.current = null;
+        setOverlayDragging(false);
+      }
       activePointersRef.current.delete(e.pointerId);
       if (activePointersRef.current.size < 2) {
         pinchSessionRef.current = null;
@@ -912,7 +1230,7 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
       adapterRef.current?.setPettingState?.(false);
       adapterRef.current?.setLookAt(0, 0);
     },
-    [clearLongPressTimer]
+    [clearLongPressTimer, overlayMode]
   );
 
   const handleTriggerQuickAction = useCallback(
@@ -1050,13 +1368,16 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
   return (
     <section
       ref={stageContainerRef}
-      data-stage-lighting={activeLightingTone ?? 'off'}
+      data-stage-lighting={overlayMode ? 'off' : (activeLightingTone ?? 'off')}
+      data-overlay-stage={overlayMode ? 'true' : undefined}
       onPointerMove={handlePointerMove}
       onPointerLeave={handlePointerLeave}
-      className="stage-aurora-backdrop relative flex flex-1 flex-col overflow-hidden"
+      className={`${
+        overlayMode ? 'companion-overlay-stage' : 'stage-aurora-backdrop'
+      } relative flex flex-1 flex-col overflow-hidden`}
     >
       {/* Persistent 44x44 touch-target restore button in Compact View */}
-      {compactMode && (
+      {!overlayMode && compactMode && (
         <button
           type="button"
           onClick={onExitCompactMode}
@@ -1082,7 +1403,8 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
       />
 
       {/* Top status notices (Cubism Core / Spine Runtime / WebGL fallback & blank-frame diagnostic banner) */}
-      {!compactMode &&
+      {!overlayMode &&
+        !compactMode &&
         !bannerDismissed &&
         (runtimeStatus.needsCubismCore ||
           runtimeStatus.needsSpineRuntime ||
@@ -1171,7 +1493,7 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
         )}
 
         {/* Stage Viewer Controls (Pan Mode, One-Tap Reset, Quick Actions) */}
-        {!compactMode && avatarPack && (
+        {!overlayMode && !compactMode && avatarPack && (
           <div
             className={`absolute left-3 z-20 flex items-center gap-1.5 ${
               settings.displayMode === 'bubble' ? 'bottom-3' : 'top-3'
@@ -1230,7 +1552,7 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
         )}
 
         {/* Stage Audio Lip-Sync Sample Test Controls */}
-        {!compactMode && avatarPack && settings.lipSyncEnabled && (
+        {!overlayMode && !compactMode && avatarPack && settings.lipSyncEnabled && (
           <div
             className={`absolute right-3 z-20 flex items-center gap-1.5 ${
               settings.displayMode === 'bubble' ? 'bottom-3' : 'top-3'
@@ -1260,7 +1582,7 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
         )}
 
         {/* Floating Live2D Quick Actions Panel */}
-        {!compactMode && avatarPack && quickActionsOpen && quickActions.length > 0 && (
+        {!overlayMode && !compactMode && avatarPack && quickActionsOpen && quickActions.length > 0 && (
           <div
             data-quick-actions-panel="true"
             className={`kora-glass-modal absolute inset-x-3 z-30 flex max-h-[42vh] flex-col gap-2.5 overflow-x-hidden overflow-y-auto rounded-2xl p-3 sm:left-3 sm:right-auto sm:w-96 ${
@@ -1405,7 +1727,7 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
         )}
 
         {/* Empty avatar onboarding */}
-        {!avatarPack && (
+        {!overlayMode && !avatarPack && (
           <div className="absolute inset-0 z-20 flex items-center justify-center p-5">
             <div className="kora-glass-card flex max-w-sm flex-col items-center gap-3 rounded-3xl p-6 text-center">
               <div
@@ -1446,8 +1768,125 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
           </div>
         )}
 
+        {/* Overlay Mode Concise Speech Bubble & Hover-only Aurora Glass Mini Controls */}
+        {overlayMode && overlayBubbleVisible && (
+          <div
+            data-overlay-interactive="true"
+            data-overlay-bubble="true"
+            className="absolute inset-x-2 top-2 z-20 flex justify-center"
+          >
+            <button
+              type="button"
+              onClick={() => {
+                if (isTyping) {
+                  setTypedLength(activeTextSource.length);
+                } else if (hasMoreSegments) {
+                  onAdvanceQueue();
+                } else {
+                  setOverlayBubbleDismissed(true);
+                }
+              }}
+              className="kora-glass-card w-full max-w-[320px] rounded-2xl px-3.5 py-2.5 text-left"
+              style={{
+                backgroundColor: 'var(--stage-bubble-bg)',
+                borderColor: 'var(--kora-border-strong)',
+              }}
+            >
+              <div className="mb-1 flex items-center justify-between gap-2">
+                <span className="truncate text-xs font-bold" style={{ color: 'var(--kora-text)' }}>
+                  {character?.name || '동반자'}
+                </span>
+                <span
+                  className="shrink-0 rounded-full px-2 py-0.5 text-xs font-medium"
+                  style={{
+                    backgroundColor: 'var(--kora-accent-soft)',
+                    color: 'var(--kora-accent-text)',
+                  }}
+                >
+                  {touchReaction ? touchReaction.zoneLabel : moodLabel}
+                </span>
+              </div>
+              <p className="line-clamp-3 text-[13px] leading-snug" style={{ color: 'var(--kora-text)' }}>
+                {displayedText}
+              </p>
+            </button>
+          </div>
+        )}
+
+        {overlayMode && (
+          <div
+            data-overlay-interactive="true"
+            data-overlay-controls="true"
+            onPointerEnter={() => {
+              setOverlayHovered(true);
+              scheduleOverlayClickThrough(false);
+            }}
+            className={`absolute inset-x-2 bottom-2.5 z-30 flex justify-center transition-opacity duration-150 ${
+              overlayHovered || overlayDragging || overlayClickThroughLocked
+                ? 'opacity-100 pointer-events-auto'
+                : 'opacity-0 pointer-events-none focus-within:opacity-100 focus-within:pointer-events-auto'
+            }`}
+          >
+            <div className="kora-glass-card flex items-center justify-evenly gap-1.5 rounded-2xl p-1.5">
+              <button
+                type="button"
+                data-overlay-roaming-btn="true"
+                onClick={onOverlayToggleRoaming}
+                className={`touch-target rounded-xl ${
+                  overlayRoaming ? 'kora-btn-primary' : 'kora-btn-glass'
+                }`}
+                aria-label={overlayRoaming ? '위치 고정' : '로밍 시작'}
+                title={overlayRoaming ? '위치 고정' : '로밍 시작'}
+              >
+                <Footprints className="h-5 w-5" />
+              </button>
+
+              <button
+                type="button"
+                data-overlay-clickthrough-btn="true"
+                onClick={onOverlayToggleClickThroughLock}
+                className={`touch-target rounded-xl ${
+                  overlayClickThroughLocked ? 'kora-btn-primary' : 'kora-btn-glass'
+                }`}
+                aria-label={overlayClickThroughLocked ? '클릭 투과 켜기' : '클릭 투과 잠금'}
+                title={overlayClickThroughLocked ? '클릭 투과 켜기' : '클릭 투과 잠금'}
+              >
+                {overlayClickThroughLocked ? (
+                  <Lock className="h-5 w-5" />
+                ) : (
+                  <MousePointerClick className="h-5 w-5" />
+                )}
+              </button>
+
+              <button
+                type="button"
+                data-overlay-alwaysontop-btn="true"
+                onClick={onOverlayToggleAlwaysOnTop}
+                className={`touch-target rounded-xl ${
+                  overlayAlwaysOnTop ? 'kora-btn-tonal' : 'kora-btn-glass'
+                }`}
+                aria-label={overlayAlwaysOnTop ? '항상 위 끄기' : '항상 위 켜기'}
+                title={overlayAlwaysOnTop ? '항상 위 끄기' : '항상 위 켜기'}
+              >
+                {overlayAlwaysOnTop ? <Pin className="h-5 w-5" /> : <PinOff className="h-5 w-5" />}
+              </button>
+
+              <button
+                type="button"
+                data-overlay-return-btn="true"
+                onClick={onOverlayReturnToMain}
+                className="touch-target rounded-xl kora-btn-glass"
+                aria-label="창으로 복귀"
+                title="창으로 복귀"
+              >
+                <Maximize2 className="h-5 w-5" />
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Compact Mode Minimal Speech Bubble */}
-        {compactMode && displayedText && (
+        {!overlayMode && compactMode && displayedText && (
           <div className="pointer-events-none absolute inset-x-0 bottom-4 z-20 flex justify-center px-3 sm:px-6">
             <button
               type="button"
@@ -1494,7 +1933,7 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
         )}
 
         {/* Mode 1: Speech Bubble overlay */}
-        {!compactMode && settings.displayMode === 'bubble' && (displayedText || showThought) && (
+        {!overlayMode && !compactMode && settings.displayMode === 'bubble' && (displayedText || showThought) && (
           <div
             ref={topBubbleOverlayRef}
             data-top-dialogue-bubble="true"
@@ -1585,7 +2024,7 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
         )}
 
         {/* Mode 2: Visual Novel Bottom Dialogue Box */}
-        {!compactMode && settings.displayMode === 'visual-novel' && (displayedText || showThought) && (
+        {!overlayMode && !compactMode && settings.displayMode === 'visual-novel' && (displayedText || showThought) && (
           <div className="pointer-events-none absolute inset-x-0 bottom-3 z-20 flex flex-col gap-2 px-3 sm:px-5">
             {showThought && innerThought && (
               <div

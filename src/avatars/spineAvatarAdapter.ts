@@ -103,6 +103,7 @@ export class SpineAvatarAdapter implements AvatarAdapter {
         powerSave30Fps: context.settings.powerSave30Fps,
         maxDpr: context.settings.maxDpr,
         idleEyeMovement: context.settings.idleEyeMovement,
+        preserveDrawingBuffer: context.preserveDrawingBuffer,
         onContextLost: () => {
           if (this.disposed || !this.container || !this.pack || !this.mountContext) return;
           this.renderer?.dispose();

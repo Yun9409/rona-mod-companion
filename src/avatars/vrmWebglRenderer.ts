@@ -159,6 +159,7 @@ export class VrmWebglRenderer {
     maxDpr: number;
     autoBlink: boolean;
     idleEyeMovement: boolean;
+    preserveDrawingBuffer?: boolean;
     onContextLost?: () => void;
   }): Promise<VrmWebglRenderer> {
     const canvas = document.createElement('canvas');
@@ -172,13 +173,13 @@ export class VrmWebglRenderer {
         alpha: true,
         antialias: true,
         powerPreference: 'default',
-        preserveDrawingBuffer: false,
+        preserveDrawingBuffer: Boolean(params.preserveDrawingBuffer),
       }) ||
       canvas.getContext('webgl', {
         alpha: true,
         antialias: true,
         powerPreference: 'default',
-        preserveDrawingBuffer: false,
+        preserveDrawingBuffer: Boolean(params.preserveDrawingBuffer),
       });
 
     if (!glProbe) {
@@ -191,7 +192,7 @@ export class VrmWebglRenderer {
       alpha: true,
       antialias: true,
       powerPreference: 'default',
-      preserveDrawingBuffer: false,
+      preserveDrawingBuffer: Boolean(params.preserveDrawingBuffer),
     });
     renderer.outputColorSpace = SRGBColorSpace;
     renderer.setClearColor(0x000000, 0);

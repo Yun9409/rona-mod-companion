@@ -192,6 +192,25 @@
   --stage-backdrop-scrim: rgba(9, 4, 18, 0.72);
 }
 
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+html[data-companion-overlay="true"],
+html[data-companion-overlay="true"] body,
+html[data-companion-overlay="true"] #root {
+  background: transparent !important;
+  background-color: transparent !important;
+}
+
+.companion-overlay-stage {
+  background: transparent !important;
+  background-color: transparent !important;
+}
+
 html {
   height: 100%;
   margin: 0;

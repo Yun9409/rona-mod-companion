@@ -225,7 +225,12 @@ export function parseVtubeJsonText(
       const triggers: string[] = [];
       if (hk.Triggers && typeof hk.Triggers === 'object') {
         for (const t of [hk.Triggers.Trigger1, hk.Triggers.Trigger2, hk.Triggers.Trigger3]) {
-          if (typeof t === 'string' && t.trim()) triggers.push(t.trim());
+          if (typeof t === 'string') {
+            const cleanTrigger = t.trim();
+            if (cleanTrigger && cleanTrigger.toLowerCase() !== 'none') {
+              triggers.push(cleanTrigger);
+            }
+          }
         }
         if (typeof hk.Triggers.ScreenButton === 'number' && hk.Triggers.ScreenButton > 0) {
           triggers.push(`B${hk.Triggers.ScreenButton}`);
@@ -483,13 +488,16 @@ export function buildAutoLive2dQuickActions(input: {
     for (const hk of input.vtsMeta.hotkeys) {
       if (hk.isActive === false) continue;
       const lowerAction = hk.action.toLowerCase();
-      const hotkeyHint = hk.triggers.length > 0 ? hk.triggers.join('+') : undefined;
+      const keyboardTriggers = hk.triggers.filter((t) => t.trim() && t.trim().toLowerCase() !== 'none' && !/^B\d+$/i.test(t.trim()));
+      const hotkeyHint = keyboardTriggers.length > 0 ? keyboardTriggers.join('+') : undefined;
 
       if (lowerAction.includes('expression') && !lowerAction.includes('removeall')) {
+        const cleanedHkFile = hk.file ? cleanLabel(hk.file).toLowerCase() : '';
         const matchedExpr = input.expressions.find(
           (expr) =>
             (hk.resolvedPath && expr.file.toLowerCase() === hk.resolvedPath.toLowerCase()) ||
             (hk.file && expr.file.toLowerCase().endsWith(hk.file.toLowerCase())) ||
+            (cleanedHkFile && cleanLabel(expr.name).toLowerCase() === cleanedHkFile) ||
             expr.name.toLowerCase() === hk.name.toLowerCase()
         );
         const exprName = matchedExpr?.name || (hk.file ? cleanLabel(hk.file) : hk.name);
