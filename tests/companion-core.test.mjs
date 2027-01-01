@@ -82,6 +82,9 @@ import {
   DEFAULT_GIMMICK_LLM_CHUNK_SIZE,
   DEFAULT_GIMMICK_LLM_CHUNK_TIMEOUT_MS,
   DEFAULT_GIMMICK_LLM_FIRST_CHUNK_TIMEOUT_MS,
+  DEFAULT_GIMMICK_LLM_REINFORCE_CHUNK_SIZE,
+  MAX_GIMMICK_LLM_MAX_TOKENS,
+  MIN_GIMMICK_LLM_MAX_TOKENS,
   applyKeyTxtEntriesToQuickActions,
   decodeKeyTxtBytes,
   expandEquivalentHotkeys,
@@ -94,6 +97,8 @@ import {
   translateGimmickLabelOffline,
   translatePackGimmickLabels,
   tryParseLlmGimmickPayload,
+  tryRecoverLlmGimmickPayloadFromThinking,
+  validateLlmTranslatedLabel,
 } from '../src/services/gimmickLabelService.ts';
 import {
   COMPANION_OVERLAY_ALLOWED_ACTIONS,
@@ -564,7 +569,7 @@ test('manifest.json: enforces 6 minimal permissions and excludes models permissi
 
   assert.equal(manifest.schemaVersion, '1.0');
   assert.equal(manifest.id, 'rona-mod-companion');
-  assert.equal(manifest.version, '1.3.6');
+  assert.equal(manifest.version, '1.3.7');
   assert.equal(manifest.entry, 'index.html');
   assert.equal(manifest.mode, 'workspace-tile');
   assert.equal(manifest.repo, 'Yun9409/rona-mod-companion');
@@ -3338,7 +3343,10 @@ test('v1.3.6 regression 1: numbered line parsing, 6~8 small batching, partial ch
   assert.equal(capturedChunkMeta[0].timeoutMs, 50_000);
   assert.equal(capturedChunkMeta[1].timeoutMs, 90);
   assert.equal(capturedChunkMeta[0].system.includes('moods'), false);
-  assert.ok(capturedChunkMeta[0].maxTokens <= 256);
+  assert.ok(
+    capturedChunkMeta[0].maxTokens >= MIN_GIMMICK_LLM_MAX_TOKENS &&
+      capturedChunkMeta[0].maxTokens <= MAX_GIMMICK_LLM_MAX_TOKENS
+  );
 
   // Verify partial success preserved all 14 LLM labels from chunks 1 & 2, protected existing label on c15, and inferred 6 moods!
   assert.equal(partialRes.usedLlm, true);
@@ -3367,7 +3375,14 @@ test('v1.3.6 regression 1: numbered line parsing, 6~8 small batching, partial ch
   assert.equal(forbiddenRe.test(partialToast.message), false);
 
   const fullToast = formatGimmickTranslationToast(
-    { ...partialRes, completedChunks: 3, fallbackReason: undefined, offlineFallbackCount: 0 },
+    {
+      ...partialRes,
+      completedChunks: 3,
+      fallbackReason: undefined,
+      offlineFallbackCount: 0,
+      cjkRejectedCount: 0,
+      remainingUntranslatedCount: 0,
+    },
     5
   );
   assert.equal(fullToast.tone, 'success');
@@ -3413,4 +3428,431 @@ test('v1.3.6 regression 1: numbered line parsing, 6~8 small batching, partial ch
     /background\s*:\s*transparent\s*!important/i.test(overlayRuleMatch[1]),
     'overlay CSS rule must force background: transparent !important'
   );
+});
+
+test('v1.3.7 regression 1: reasoning-safe maxTokens (>=1024), jsonSchema payload, thinking recovery, strict CJK/kana/echo validation, and 2nd-pass reinforcement retry', async () => {
+  // 1) validateLlmTranslatedLabel strictly blocks CJK, Japanese kana, non-Hangul, key codes, source echo, and placeholders
+  assert.equal(validateLlmTranslatedLabel('손 가리기', '捂手'), '손 가리기');
+  assert.equal(validateLlmTranslatedLabel('捂手', '捂手'), null);
+  assert.equal(validateLlmTranslatedLabel('捂 손', '捂手'), null);
+  assert.equal(validateLlmTranslatedLabel('头 숨기기', '头隐藏'), null);
+  assert.equal(validateLlmTranslatedLabel('ウインク', 'ウインク'), null);
+  assert.equal(validateLlmTranslatedLabel('윙크 ッ', 'ウインク'), null);
+  assert.equal(validateLlmTranslatedLabel('AstralHalo', 'AstralHalo'), null);
+  assert.equal(validateLlmTranslatedLabel('F1', 'F1'), null);
+  assert.equal(validateLlmTranslatedLabel('스페셜 F1', '스페셜_F1'), null);
+  assert.equal(validateLlmTranslatedLabel('한국어 표시명', '捂手'), null);
+  assert.equal(validateLlmTranslatedLabel('순수 한국어 버튼명', '捂手'), null);
+  assert.equal(validateLlmTranslatedLabel('捂手 -> 손 가리기', '捂手'), '손 가리기');
+  assert.equal(validateLlmTranslatedLabel('捂手 -> 捂 손', '捂手'), null);
+
+  // 2) llm.chat receives maxTokens in [1024, 2048] and strict JSON Schema for numbered keys "1".."N"
+  const capturedReqs = [];
+  const sampleActions = [
+    { id: 'd1', label: 'A', originalLabel: 'A', category: 'expression', controlType: 'toggle', source: 'expression', expressionName: 'A' },
+    { id: 'd2', label: 'B', originalLabel: 'B', category: 'expression', controlType: 'toggle', source: 'expression', expressionName: 'B' },
+    { id: 'd3', label: 'C', originalLabel: 'C', category: 'expression', controlType: 'toggle', source: 'expression', expressionName: 'C' },
+  ];
+  const sampleExprs = sampleActions.map((a) => ({ name: a.expressionName, file: `${a.expressionName}.exp3.json` }));
+  const sampleKeyEntries = parseGimmickKeyTxt('A 捂手\nB 头隐藏\nC 身体隐藏', 'key.txt');
+
+  const schemaRes = await translatePackGimmickLabels({
+    quickActions: sampleActions,
+    expressions: sampleExprs,
+    keyTxtEntries: sampleKeyEntries,
+    llmChatFn: async (req) => {
+      capturedReqs.push(req);
+      return {
+        text: JSON.stringify({
+          '1': '손 가리기',
+          '2': '머리 숨기기',
+          '3': '몸 숨기기',
+        }),
+      };
+    },
+  });
+
+  assert.equal(capturedReqs.length, 1);
+  assert.ok(capturedReqs[0].maxTokens >= 1024 && capturedReqs[0].maxTokens <= 2048);
+  assert.deepEqual(capturedReqs[0].jsonSchema, {
+    type: 'object',
+    properties: {
+      '1': { type: 'string' },
+      '2': { type: 'string' },
+      '3': { type: 'string' },
+    },
+    required: ['1', '2', '3'],
+    additionalProperties: false,
+  });
+  assert.equal(schemaRes.usedLlm, true);
+  assert.equal(schemaRes.llmTranslatedCount, 3);
+  assert.equal(schemaRes.cjkRejectedCount, 0);
+  assert.equal(schemaRes.remainingUntranslatedCount, 0);
+  assert.equal(schemaRes.fallbackReason, undefined);
+  assert.equal(schemaRes.displayLabels.d1, '손 가리기');
+  assert.equal(schemaRes.displayLabels.d2, '머리 숨기기');
+  assert.equal(schemaRes.displayLabels.d3, '몸 숨기기');
+
+  // 3) Reasoning model leaves res.text empty and puts JSON or strict `번호=한국어` inside res.thinking; CJK inside thinking is rejected
+  const idxMap = new Map([
+    ['1', 'd1'],
+    ['2', 'd2'],
+    ['3', 'd3'],
+  ]);
+  const allowed = new Set(['d1', 'd2', 'd3']);
+  const rawMap = new Map([
+    ['d1', '捂手'],
+    ['d2', '头隐藏'],
+    ['d3', '猫手'],
+  ]);
+  const rejectedFromThinking = [];
+  const recoveredJson = tryRecoverLlmGimmickPayloadFromThinking(
+    '1. 먼저 각 항목을 살펴봅니다.\n2. 최종 JSON:\n{"1": "손 가리기", "2": "头 숨기기", "3": "고양이 손"}',
+    allowed,
+    idxMap,
+    rawMap,
+    (key, _val, hasCjk) => rejectedFromThinking.push({ key, hasCjk })
+  );
+  assert.ok(recoveredJson);
+  assert.equal(recoveredJson.labels.d1, '손 가리기');
+  assert.equal(recoveredJson.labels.d2, undefined, '한자가 섞인 값은 thinking 복구에서도 거절되어야 함');
+  assert.equal(recoveredJson.labels.d3, '고양이 손');
+  assert.deepEqual(rejectedFromThinking, [{ key: 'd2', hasCjk: true }]);
+
+  const recoveredLines = tryRecoverLlmGimmickPayloadFromThinking(
+    '1. 분석 중입니다.\n2. 결과 정리:\n1=손 가리기\n2=머리 숨기기\n3=猫 손',
+    allowed,
+    idxMap,
+    rawMap
+  );
+  assert.ok(recoveredLines);
+  assert.equal(recoveredLines.labels.d1, '손 가리기');
+  assert.equal(recoveredLines.labels.d2, '머리 숨기기');
+  assert.equal(recoveredLines.labels.d3, undefined);
+
+  // End-to-end res.text="" + res.thinking recovery inside translatePackGimmickLabels
+  const thinkingRes = await translatePackGimmickLabels({
+    quickActions: sampleActions,
+    expressions: sampleExprs,
+    keyTxtEntries: sampleKeyEntries,
+    llmChatFn: async () => ({
+      text: '',
+      thinking: '생각 과정...\n{"1": "손 가리기", "2": "머리 숨기기", "3": "몸 숨기기"}',
+    }),
+  });
+  assert.equal(thinkingRes.usedLlm, true);
+  assert.equal(thinkingRes.llmTranslatedCount, 3);
+  assert.equal(thinkingRes.remainingUntranslatedCount, 0);
+  assert.equal(thinkingRes.displayLabels.d1, '손 가리기');
+  assert.equal(thinkingRes.displayLabels.d2, '머리 숨기기');
+  assert.equal(thinkingRes.displayLabels.d3, '몸 숨기기');
+
+  // 4) jsonSchema provider error -> automatic single fallback to plain `번호=한국어` mode on the same chunk
+  const fallbackReqs = [];
+  const schemaErrorRes = await translatePackGimmickLabels({
+    quickActions: sampleActions,
+    expressions: sampleExprs,
+    keyTxtEntries: sampleKeyEntries,
+    llmChatFn: async (req) => {
+      fallbackReqs.push({ hasSchema: Boolean(req.jsonSchema), maxTokens: req.maxTokens });
+      if (req.jsonSchema) {
+        throw new Error('response_format json_schema is not supported by provider');
+      }
+      return {
+        text: '1=손 가리기\n2=머리 숨기기\n3=몸 숨기기',
+      };
+    },
+  });
+  assert.equal(fallbackReqs.length, 2);
+  assert.equal(fallbackReqs[0].hasSchema, true);
+  assert.equal(fallbackReqs[1].hasSchema, false);
+  assert.ok(fallbackReqs[1].maxTokens >= 1024);
+  assert.equal(schemaErrorRes.usedLlm, true);
+  assert.equal(schemaErrorRes.llmTranslatedCount, 3);
+  assert.equal(schemaErrorRes.remainingUntranslatedCount, 0);
+  assert.equal(schemaErrorRes.fallbackReason, undefined);
+  assert.equal(schemaErrorRes.displayLabels.d1, '손 가리기');
+
+  // 4b) jsonSchema empty response (`text: ''`, `thinking: ''`) -> automatic single fallback to plain `번호=한국어` mode on the same chunk
+  const emptyFallbackReqs = [];
+  const schemaEmptyRes = await translatePackGimmickLabels({
+    quickActions: sampleActions,
+    expressions: sampleExprs,
+    keyTxtEntries: sampleKeyEntries,
+    llmChatFn: async (req) => {
+      emptyFallbackReqs.push({ hasSchema: Boolean(req.jsonSchema), maxTokens: req.maxTokens });
+      if (req.jsonSchema) {
+        return { text: '', thinking: '' };
+      }
+      return { text: '1=손 가리기\n2=머리 숨기기\n3=몸 숨기기' };
+    },
+  });
+  assert.equal(emptyFallbackReqs.length, 2);
+  assert.equal(emptyFallbackReqs[0].hasSchema, true);
+  assert.equal(emptyFallbackReqs[1].hasSchema, false);
+  assert.equal(schemaEmptyRes.usedLlm, true);
+  assert.equal(schemaEmptyRes.llmTranslatedCount, 3);
+  assert.equal(schemaEmptyRes.remainingUntranslatedCount, 0);
+  assert.equal(schemaEmptyRes.fallbackReason, undefined);
+
+  // 4c) Dua 37-entry key.txt scenario: 15 offline-complete skipped, 22 unregistered CJK translated across 4 chunks via AI
+  const offline15 = [
+    '脸红', '开心', '哭泣', '生气', '惊讶', '默认', '黑脸', '流汗',
+    '星星眼', '爱心眼', '外套关闭', '长发关闭', '猫耳开', '兔耳开', '！',
+  ];
+  const unregistered22 = [
+    '捂手', '头隐藏', '身体隐藏', '眼泪', '猫手', '墨水瓶', '举牌子', '拿玩偶',
+    '抱抱手', '贴脸手', '遮眼手', '眨左眼', '眨右眼', '歪头杀', '换发型', '换瞳色',
+    '收翅膀', '展开翼', '戴耳机', '摘耳机', '抱茶杯', '放烟花',
+  ];
+  const dua37Raw = [...offline15, ...unregistered22];
+  assert.equal(dua37Raw.length, 37);
+  const dua37Keys = [
+    ...Array.from({ length: 12 }, (_, i) => `F${i + 1}`),
+    ...Array.from({ length: 10 }, (_, i) => `N${i}`),
+    ...'ABCDEFGHIJKLMNO'.split(''),
+  ];
+  assert.equal(dua37Keys.length, 37);
+  const dua37KeyEntries = parseGimmickKeyTxt(
+    dua37Keys.map((k, i) => `Ctrl+${k} ${dua37Raw[i]}`).join('\n'),
+    'key.txt'
+  );
+  assert.equal(dua37KeyEntries.length, 37);
+  const dua37Actions = dua37Keys.map((k) => ({
+    id: `dua-${k}`,
+    label: k,
+    originalLabel: k,
+    hotkeyHint: `Ctrl+${k}`,
+    category: 'expression',
+    controlType: 'toggle',
+    source: 'expression',
+    expressionName: k,
+  }));
+  const dua37Exprs = dua37Keys.map((k) => ({ name: k, file: `${k}.exp3.json` }));
+  const dua37KoMap = {
+    捂手: '손 가리기', 头隐藏: '머리 숨기기', 身体隐藏: '몸 숨기기', 眼泪: '눈물',
+    猫手: '고양이 손', 墨水瓶: '잉크병', 举牌子: '팻말 들기', 拿玩偶: '인형 들기',
+    抱抱手: '안아주기 손', 贴脸手: '볼에 손 대기', 遮眼手: '눈 가리기', 眨左眼: '왼쪽 윙크',
+    眨右眼: '오른쪽 윙크', 歪头杀: '고개 갸웃', 换发型: '헤어 변경', 换瞳色: '눈동자 색 변경',
+    收翅膀: '날개 접기', 展开翼: '날개 펼치기', 戴耳机: '헤드폰 쓰기', 摘耳机: '헤드폰 벗기',
+    抱茶杯: '찻잔 안기', 放烟花: '불꽃놀이',
+  };
+  const dua37ChunkSizes = [];
+  const dua37Res = await translatePackGimmickLabels({
+    quickActions: dua37Actions,
+    expressions: dua37Exprs,
+    keyTxtEntries: dua37KeyEntries,
+    llmChatFn: async (req) => {
+      const lines = req.messages[0].content.split('\n');
+      dua37ChunkSizes.push(lines.length);
+      assert.ok(req.maxTokens >= 1024 && req.maxTokens <= 2048);
+      assert.ok(req.jsonSchema && req.jsonSchema.type === 'object');
+      const out = {};
+      for (const line of lines) {
+        const [num, raw] = line.split('=');
+        out[num] = dua37KoMap[raw];
+      }
+      return { text: JSON.stringify(out) };
+    },
+  });
+  assert.deepEqual(dua37ChunkSizes, [7, 7, 7, 1]);
+  assert.equal(dua37Res.skippedResolvedCount, 15);
+  assert.equal(dua37Res.llmTranslatedCount, 22);
+  assert.equal(dua37Res.offlineFallbackCount, 15);
+  assert.equal(dua37Res.translatedCount, 37);
+  assert.equal(dua37Res.cjkRejectedCount, 0);
+  assert.equal(dua37Res.remainingUntranslatedCount, 0);
+  assert.equal(dua37Res.fallbackReason, undefined);
+  assert.equal(formatGimmickTranslationToast(dua37Res, 6).tone, 'success');
+
+  // 5) Pass 1 returns CJK/missing items -> Pass 2 reinforcement retry (chunkSize <= 4, maxTokens >= 1024) corrects them to pure Korean
+  const sixUnregistered = ['捂手', '头隐藏', '身体隐藏', '眼泪', '猫手', '墨水瓶'];
+  const sixActions = sixUnregistered.map((raw, idx) => ({
+    id: `u${idx + 1}`,
+    label: `K${idx + 1}`,
+    originalLabel: `K${idx + 1}`,
+    category: 'expression',
+    controlType: 'toggle',
+    source: 'expression',
+    expressionName: `K${idx + 1}`,
+  }));
+  const sixExprs = sixActions.map((a) => ({ name: a.expressionName, file: `${a.expressionName}.exp3.json` }));
+  const sixKeyEntries = parseGimmickKeyTxt(
+    sixUnregistered.map((raw, idx) => `F${idx + 1} ${raw}`).join('\n'),
+    'key.txt'
+  );
+  // Align action hotkeys to F1..F6
+  sixActions.forEach((a, idx) => {
+    a.hotkeyHint = `F${idx + 1}`;
+  });
+
+  const reinforceCalls = [];
+  const progressMessages = [];
+  const reinforceRes = await translatePackGimmickLabels({
+    quickActions: sixActions,
+    expressions: sixExprs,
+    keyTxtEntries: sixKeyEntries,
+    onProgress: (p) => progressMessages.push(p.message),
+    llmChatFn: async (req) => {
+      const lines = req.messages[0].content.split('\n');
+      reinforceCalls.push({ count: lines.length, maxTokens: req.maxTokens, lines });
+      if (reinforceCalls.length === 1) {
+        // Pass 1: item 1 returns valid Korean, items 2..6 return CJK or missing
+        return {
+          text: JSON.stringify({
+            '1': '손 가리기',
+            '2': '头隐藏',
+            '3': '身体 숨기기',
+            '4': '眼泪',
+          }),
+        };
+      }
+      // Pass 2 reinforcement chunks (size <= 4) return clean Korean
+      const map = {
+        头隐藏: '머리 숨기기',
+        身体隐藏: '몸 숨기기',
+        眼泪: '눈물',
+        猫手: '고양이 손',
+        墨水瓶: '잉크병',
+      };
+      const out = {};
+      for (const line of lines) {
+        const [num, raw] = line.split('=');
+        out[num] = map[raw] || '기타 기믹';
+      }
+      return { text: JSON.stringify(out) };
+    },
+  });
+
+  assert.equal(reinforceCalls.length, 3, 'Pass 1 (1 chunk of 6) + Pass 2 (5 missing -> chunks of 4 + 1)');
+  assert.equal(reinforceCalls[0].count, 6);
+  assert.ok(reinforceCalls[1].count <= DEFAULT_GIMMICK_LLM_REINFORCE_CHUNK_SIZE);
+  assert.ok(reinforceCalls[2].count <= DEFAULT_GIMMICK_LLM_REINFORCE_CHUNK_SIZE);
+  assert.ok(reinforceCalls[1].maxTokens >= 1024 && reinforceCalls[2].maxTokens >= 1024);
+  assert.ok(progressMessages.some((m) => m.includes('보강 번역 중')));
+  assert.equal(reinforceRes.llmTranslatedCount, 6);
+  assert.equal(reinforceRes.cjkRejectedCount, 0);
+  assert.equal(reinforceRes.remainingUntranslatedCount, 0);
+  assert.equal(reinforceRes.fallbackReason, undefined);
+  assert.equal(reinforceRes.displayLabels.u1, '손 가리기');
+  assert.equal(reinforceRes.displayLabels.u2, '머리 숨기기');
+  assert.equal(reinforceRes.displayLabels.u3, '몸 숨기기');
+  assert.equal(reinforceRes.displayLabels.u4, '눈물');
+  assert.equal(reinforceRes.displayLabels.u5, '고양이 손');
+  assert.equal(reinforceRes.displayLabels.u6, '잉크병');
+  assert.equal(reinforceRes.moodBindings.sad?.expressionName, 'K4');
+  assert.equal(formatGimmickTranslationToast(reinforceRes, 1).tone, 'success');
+});
+
+test('v1.3.7 regression 2: offline dict blocks half-mixed CJK+Korean, skips untranslated CJK from translatedCount, protects existing Korean, and forces warning toast on leftover CJK', async () => {
+  // 1) Partially matched CJK words must return clean raw text instead of half-mixed `捂 손` / `头 숨기기`
+  assert.equal(translateGimmickLabelOffline('捂手'), '捂手');
+  assert.equal(translateGimmickLabelOffline('头隐藏'), '头隐藏');
+  assert.equal(translateGimmickLabelOffline('身体隐藏'), '身体隐藏');
+  assert.equal(translateGimmickLabelOffline('眼泪'), '眼泪');
+  assert.equal(translateGimmickLabelOffline('猫手'), '猫手');
+  // Fully matched offline phrases still translate cleanly
+  assert.equal(translateGimmickLabelOffline('脸红'), '볼 붉히기');
+  assert.equal(translateGimmickLabelOffline('外套关闭'), '겉옷 끄기');
+
+  // 2) All 5 partial-match CJK entries are forwarded to LLM (not swallowed by offline dictionary),
+  //    existing clean Korean labels are never overwritten, and persistent CJK failures force warning toast
+  const actions = [
+    { id: 'x1', label: 'F1', originalLabel: 'F1', hotkeyHint: 'F1', category: 'expression', controlType: 'toggle', source: 'expression', expressionName: 'F1' },
+    { id: 'x2', label: 'F2', originalLabel: 'F2', hotkeyHint: 'F2', category: 'expression', controlType: 'toggle', source: 'expression', expressionName: 'F2' },
+    { id: 'x3', label: 'F3', originalLabel: 'F3', hotkeyHint: 'F3', category: 'expression', controlType: 'toggle', source: 'expression', expressionName: 'F3' },
+    { id: 'x4', label: 'F4', originalLabel: 'F4', hotkeyHint: 'F4', category: 'expression', controlType: 'toggle', source: 'expression', expressionName: 'F4' },
+    { id: 'x5', label: 'F5', originalLabel: 'F5', hotkeyHint: 'F5', category: 'expression', controlType: 'toggle', source: 'expression', expressionName: 'F5' },
+    { id: 'x6', label: 'F6', originalLabel: 'F6', hotkeyHint: 'F6', category: 'expression', controlType: 'toggle', source: 'expression', expressionName: 'F6' },
+    { id: 'x7', label: 'F7', originalLabel: 'F7', hotkeyHint: 'F7', category: 'expression', controlType: 'toggle', source: 'expression', expressionName: 'F7' },
+  ];
+  const exprs = actions.map((a) => ({ name: a.expressionName, file: `${a.expressionName}.exp3.json` }));
+  const keyEntries = parseGimmickKeyTxt(
+    [
+      'F1 捂手',
+      'F2 头隐藏',
+      'F3 身体隐藏',
+      'F4 眼泪',
+      'F5 猫手',
+      'F6 脸红',
+      'F7 未知道具',
+    ].join('\n'),
+    'key.txt'
+  );
+
+  const sentToLlm = [];
+  const partialCjkRes = await translatePackGimmickLabels({
+    quickActions: actions,
+    expressions: exprs,
+    keyTxtEntries: keyEntries,
+    existingLabels: {
+      x7: '이미 정해진 한글 이름',
+      'expr:F7': '이미 정해진 한글 이름',
+    },
+    llmChatFn: async (req) => {
+      sentToLlm.push(req.messages[0].content);
+      // Translate F1 & F4 cleanly, keep returning CJK for F2, F3, F5 even on Pass 2
+      const lines = req.messages[0].content.split('\n');
+      const out = {};
+      for (const line of lines) {
+        const [num, raw] = line.split('=');
+        if (raw === '捂手') out[num] = '손 가리기';
+        else if (raw === '眼泪') out[num] = '눈물';
+        else out[num] = raw; // Deliberately return CJK -> must be rejected!
+      }
+      return { text: JSON.stringify(out) };
+    },
+  });
+
+  // Verify F1..F5 were sent to LLM while F6 (complete offline) & F7 (existing clean Korean) were skipped
+  assert.ok(sentToLlm[0].includes('捂手'));
+  assert.ok(sentToLlm[0].includes('头隐藏'));
+  assert.ok(sentToLlm[0].includes('身体隐藏'));
+  assert.ok(sentToLlm[0].includes('眼泪'));
+  assert.ok(sentToLlm[0].includes('猫手'));
+  assert.equal(sentToLlm[0].includes('脸红'), false);
+  assert.equal(sentToLlm[0].includes('未知道具'), false);
+
+  // Verify final labels: clean Korean for F1/F4/F6/F7, clean raw CJK (NO half-mixed) for F2/F3/F5
+  assert.equal(partialCjkRes.displayLabels.x1, '손 가리기');
+  assert.equal(partialCjkRes.displayLabels.x2, '头隐藏');
+  assert.equal(partialCjkRes.displayLabels.x3, '身体隐藏');
+  assert.equal(partialCjkRes.displayLabels.x4, '눈물');
+  assert.equal(partialCjkRes.displayLabels.x5, '猫手');
+  assert.equal(partialCjkRes.displayLabels.x6, '볼 붉히기');
+  assert.equal(partialCjkRes.displayLabels.x7, '이미 정해진 한글 이름');
+
+  // Verify honest accounting: only 2 LLM + 1 offline = 3 translatedCount (untranslated CJK F2/F3/F5 NOT counted!)
+  assert.equal(partialCjkRes.llmTranslatedCount, 2);
+  assert.equal(partialCjkRes.translatedCount, 3);
+  assert.equal(partialCjkRes.cjkRejectedCount, 3);
+  assert.equal(partialCjkRes.remainingUntranslatedCount, 3);
+  assert.equal(partialCjkRes.fallbackReason, 'parse_error');
+
+  // Toast MUST be warning, mention applied AI count & remaining untranslated count, and contain 0 forbidden words / parentheses
+  const forbiddenRe = /(본체|내장|분리\s*모듈|백엔드|프론트엔드|백·프론트|OTA|카트리지|슬롯|훅|무료|0크레딧|[()（）])/;
+  const warnToast = formatGimmickTranslationToast(partialCjkRes, 2);
+  assert.equal(warnToast.tone, 'warning');
+  assert.ok(warnToast.message.includes('AI 번역 2개'));
+  assert.ok(warnToast.message.includes('미번역 3개'));
+  assert.equal(forbiddenRe.test(warnToast.message), false);
+
+  // Even when llmChatFn fails completely with 0 AI translations, untranslated CJK yields warning toast and honest counts
+  const zeroAiRes = await translatePackGimmickLabels({
+    quickActions: actions.slice(0, 6),
+    expressions: exprs.slice(0, 6),
+    keyTxtEntries: keyEntries,
+    llmChatFn: async () => ({ text: '', thinking: '' }),
+  });
+  assert.equal(zeroAiRes.llmTranslatedCount, 0);
+  assert.equal(zeroAiRes.translatedCount, 1, '오프라인 사전 완료 항목(脸红) 1개만 translatedCount에 집계되어야 함');
+  assert.equal(zeroAiRes.remainingUntranslatedCount, 5);
+  assert.equal(zeroAiRes.displayLabels.x1, '捂手');
+  assert.equal(zeroAiRes.displayLabels.x2, '头隐藏');
+  assert.equal(zeroAiRes.displayLabels.x6, '볼 붉히기');
+  const zeroAiToast = formatGimmickTranslationToast(zeroAiRes, 1);
+  assert.equal(zeroAiToast.tone, 'warning');
+  assert.ok(zeroAiToast.message.includes('AI 번역 0개'));
+  assert.ok(zeroAiToast.message.includes('미번역 5개'));
+  assert.equal(forbiddenRe.test(zeroAiToast.message), false);
 });

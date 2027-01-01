@@ -699,6 +699,11 @@ const SORTED_CJK_DICT = [...OFFLINE_GIMMICK_DICTIONARY].sort((a, b) => b[0].leng
 const PURE_KEY_CODE_RE =
   /^(?:[a-z]|f1[0-2]|f[1-9]|n\d|num\d|numpad\d|keypad\d|alpha\d|\d{1,2}|lt|rt|mt|leftmousebutton|rightmousebutton|middlemousebutton)$/i;
 
+const HANGUL_RE = /[가-힣]/;
+const UNTRANSLATED_CJK_KANA_RE =
+  /[\u3040-\u309F\u30A0-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF\uFF66-\uFF9F]/;
+const UNTRANSLATED_LATIN_WORD_RE = /[A-Za-z]{2,}/;
+
 function stripBom(text: string): string {
   return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
 }
@@ -759,7 +764,10 @@ export function translateGimmickLabelOffline(rawLabel: string): string {
   }
 
   const normalized = sanitizeGimmickDisplayLabel(working);
-  return normalized || trimmed;
+  if (!normalized || UNTRANSLATED_CJK_KANA_RE.test(normalized)) {
+    return trimmed;
+  }
+  return normalized;
 }
 
 function normalizeModifierToken(low: string): string | null {
@@ -2040,12 +2048,10 @@ const VALID_MOOD_KEYS: ReadonlySet<string> = new Set([
   'surprised',
 ]);
 
-const HANGUL_RE = /[가-힣]/;
-const UNTRANSLATED_CJK_KANA_RE =
-  /[\u3040-\u309F\u30A0-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF\uFF66-\uFF9F]/;
-const UNTRANSLATED_LATIN_WORD_RE = /[A-Za-z]{2,}/;
-
 export const DEFAULT_GIMMICK_LLM_CHUNK_SIZE = 7;
+export const DEFAULT_GIMMICK_LLM_REINFORCE_CHUNK_SIZE = 4;
+export const MIN_GIMMICK_LLM_MAX_TOKENS = 1024;
+export const MAX_GIMMICK_LLM_MAX_TOKENS = 2048;
 export const DEFAULT_GIMMICK_LLM_FIRST_CHUNK_TIMEOUT_MS = 50_000;
 export const DEFAULT_GIMMICK_LLM_CHUNK_TIMEOUT_MS = 38_000;
 
@@ -2067,9 +2073,18 @@ const LLM_PLACEHOLDER_LABELS: ReadonlySet<string> = new Set([
   '한국어 버튼명',
   '자연스러운 한국어 버튼명',
   '자연스러운 한국어 표시명',
+  '순수 한국어 버튼명',
+  '순수 한국어 표시명',
+  '한국어 번역',
   '번역',
   '번역명',
 ]);
+
+type LlmLabelRejectedCallback = (
+  key: string,
+  cleanedValue: string,
+  hasCjkOrKana: boolean
+) => void;
 
 function resolveParsedLabelKey(
   rawKey: string,
@@ -2086,6 +2101,13 @@ function resolveParsedLabelKey(
     return allowedKeys.has(trimmed) ? trimmed : null;
   }
   return trimmed;
+}
+
+function stripEchoComparisonSymbols(text: string): string {
+  return text
+    .normalize('NFC')
+    .replace(/[\s_\-·.,:;!?'"`“”‘’()（）[\]【】{}<>~/\\|+*=&#@^%$]+/g, '')
+    .toLowerCase();
 }
 
 function cleanParsedLlmLabelValue(rawValue: string): string {
@@ -2106,11 +2128,60 @@ function cleanParsedLlmLabelValue(rawValue: string): string {
   return clean;
 }
 
+/**
+ * Strictly validates an LLM-translated gimmick label before acceptance.
+ * Rejects any output containing CJK ideographs/Japanese kana, lacking Hangul,
+ * repeating a pure shortcut key code, echoing the raw source, or matching a placeholder.
+ */
+export function validateLlmTranslatedLabel(
+  candidate: string,
+  rawSource?: string
+): string | null {
+  const clean = cleanParsedLlmLabelValue(candidate);
+  if (!clean) return null;
+  if (UNTRANSLATED_CJK_KANA_RE.test(clean)) return null;
+  if (!HANGUL_RE.test(clean)) return null;
+  if (PURE_KEY_CODE_RE.test(clean)) return null;
+  if (LLM_PLACEHOLDER_LABELS.has(clean)) return null;
+  if (rawSource && rawSource.trim()) {
+    const rawTrimmed = rawSource.trim();
+    if (clean.toLowerCase() === rawTrimmed.toLowerCase()) return null;
+    const cleanStripped = stripEchoComparisonSymbols(clean);
+    const rawStripped = stripEchoComparisonSymbols(rawTrimmed);
+    if (cleanStripped && rawStripped && cleanStripped === rawStripped) {
+      return null;
+    }
+  }
+  return clean;
+}
+
+function acceptParsedLlmLabel(
+  resolvedKey: string,
+  rawValue: string,
+  keyToRawSource?: ReadonlyMap<string, string>,
+  onRejected?: LlmLabelRejectedCallback
+): string | null {
+  const cleaned = cleanParsedLlmLabelValue(rawValue);
+  if (!cleaned) {
+    onRejected?.(resolvedKey, '', false);
+    return null;
+  }
+  const rawSource = keyToRawSource?.get(resolvedKey);
+  const validated = validateLlmTranslatedLabel(cleaned, rawSource);
+  if (!validated) {
+    onRejected?.(resolvedKey, cleaned, UNTRANSLATED_CJK_KANA_RE.test(cleaned));
+    return null;
+  }
+  return validated;
+}
+
 function tryParseLineBasedGimmickPayload(
   source: string,
   allowedKeys?: ReadonlySet<string>,
   indexToKey?: ReadonlyMap<string, string>,
-  strictEqualsOnly = false
+  strictEqualsOnly = false,
+  keyToRawSource?: ReadonlyMap<string, string>,
+  onRejected?: LlmLabelRejectedCallback
 ): ParsedLlmGimmickPayload | null {
   if (!source || !source.trim()) return null;
   const labels: Record<string, string> = {};
@@ -2150,7 +2221,7 @@ function tryParseLineBasedGimmickPayload(
     if (!rawKey || !rawVal) continue;
     const resolvedKey = resolveParsedLabelKey(rawKey, allowedKeys, indexToKey);
     if (!resolvedKey) continue;
-    const cleanVal = cleanParsedLlmLabelValue(rawVal);
+    const cleanVal = acceptParsedLlmLabel(resolvedKey, rawVal, keyToRawSource, onRejected);
     if (!cleanVal) continue;
     labels[resolvedKey] = cleanVal;
   }
@@ -2284,7 +2355,9 @@ function extractCompletedStringPairsFromObjectStart(
 function recoverPartialJsonGimmickPayload(
   source: string,
   allowedKeys?: ReadonlySet<string>,
-  indexToKey?: ReadonlyMap<string, string>
+  indexToKey?: ReadonlyMap<string, string>,
+  keyToRawSource?: ReadonlyMap<string, string>,
+  onRejected?: LlmLabelRejectedCallback
 ): ParsedLlmGimmickPayload | null {
   const labels: Record<string, string> = {};
   const moods: Partial<Record<BuiltInMoodKey, string>> = {};
@@ -2297,7 +2370,7 @@ function recoverPartialJsonGimmickPayload(
       if (k === '키' && (v === '한국어' || v === '한국어 표시명')) continue;
       const resolvedKey = resolveParsedLabelKey(k, allowedKeys, indexToKey);
       if (!resolvedKey) continue;
-      const clean = cleanParsedLlmLabelValue(v);
+      const clean = acceptParsedLlmLabel(resolvedKey, v, keyToRawSource, onRejected);
       if (clean) labels[resolvedKey] = clean;
     }
 
@@ -2330,7 +2403,7 @@ function recoverPartialJsonGimmickPayload(
     if (k === '키' && (v === '한국어' || v === '한국어 표시명')) continue;
     const resolvedKey = resolveParsedLabelKey(k, allowedKeys, indexToKey);
     if (!resolvedKey) continue;
-    const clean = cleanParsedLlmLabelValue(v);
+    const clean = acceptParsedLlmLabel(resolvedKey, v, keyToRawSource, onRejected);
     if (clean) labels[resolvedKey] = clean;
   }
   if (Object.keys(labels).length > 0) {
@@ -2342,7 +2415,9 @@ function recoverPartialJsonGimmickPayload(
 function tryParseJsonCandidates(
   source: string,
   allowedKeys?: ReadonlySet<string>,
-  indexToKey?: ReadonlyMap<string, string>
+  indexToKey?: ReadonlyMap<string, string>,
+  keyToRawSource?: ReadonlyMap<string, string>,
+  onRejected?: LlmLabelRejectedCallback
 ): ParsedLlmGimmickPayload | null {
   if (!source) return null;
   const fencedClosed = source.match(/```(?:json)?\s*([\s\S]*?)```/i);
@@ -2356,10 +2431,13 @@ function tryParseJsonCandidates(
     candidates.push(source.slice(first, last + 1));
   }
 
+  let parsedAnyValidJsonObject = false;
+
   for (const cand of candidates) {
     try {
       const parsed = JSON.parse(cand) as unknown;
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+      parsedAnyValidJsonObject = true;
       const obj = parsed as Record<string, unknown>;
       const labels: Record<string, string> = {};
       const moods: Partial<Record<BuiltInMoodKey, string>> = {};
@@ -2370,7 +2448,7 @@ function tryParseJsonCandidates(
           const resolvedKey = resolveParsedLabelKey(k, allowedKeys, indexToKey);
           if (!resolvedKey) continue;
           if (typeof v === 'string' && v.trim()) {
-            const clean = cleanParsedLlmLabelValue(v);
+            const clean = acceptParsedLlmLabel(resolvedKey, v, keyToRawSource, onRejected);
             if (clean) labels[resolvedKey] = clean;
           }
         }
@@ -2392,7 +2470,7 @@ function tryParseJsonCandidates(
         const resolvedKey = resolveParsedLabelKey(k, allowedKeys, indexToKey);
         if (!resolvedKey) continue;
         if (typeof v === 'string' && v.trim()) {
-          const clean = cleanParsedLlmLabelValue(v);
+          const clean = acceptParsedLlmLabel(resolvedKey, v, keyToRawSource, onRejected);
           if (clean) labels[resolvedKey] = clean;
         }
       }
@@ -2404,23 +2482,139 @@ function tryParseJsonCandidates(
     }
   }
 
+  if (parsedAnyValidJsonObject) {
+    return null;
+  }
+
   // Partial JSON recovery path when response is truncated mid-output
   const partialTarget = fencedClosed?.[1]?.trim() || fencedUnclosed?.[1]?.trim() || source;
-  return recoverPartialJsonGimmickPayload(partialTarget, allowedKeys, indexToKey);
+  return recoverPartialJsonGimmickPayload(
+    partialTarget,
+    allowedKeys,
+    indexToKey,
+    keyToRawSource,
+    onRejected
+  );
 }
 
 function tryParseStructuredOrLinePayload(
   source: string,
   allowedKeys?: ReadonlySet<string>,
   indexToKey?: ReadonlyMap<string, string>,
-  strictLineEqualsOnly = false
+  strictLineEqualsOnly = false,
+  keyToRawSource?: ReadonlyMap<string, string>,
+  onRejected?: LlmLabelRejectedCallback
 ): ParsedLlmGimmickPayload | null {
   if (!source || !source.trim()) return null;
   if (source.includes('{')) {
-    const fromJson = tryParseJsonCandidates(source, allowedKeys, indexToKey);
+    const fromJson = tryParseJsonCandidates(
+      source,
+      allowedKeys,
+      indexToKey,
+      keyToRawSource,
+      onRejected
+    );
     if (fromJson) return fromJson;
   }
-  return tryParseLineBasedGimmickPayload(source, allowedKeys, indexToKey, strictLineEqualsOnly);
+  return tryParseLineBasedGimmickPayload(
+    source,
+    allowedKeys,
+    indexToKey,
+    strictLineEqualsOnly,
+    keyToRawSource,
+    onRejected
+  );
+}
+
+/**
+ * Safely attempts to recover explicit JSON objects or strict `번호=한국어` lines from
+ * reasoning (`res.thinking`) text when `res.text` is empty. Every recovered value must
+ * still pass `validateLlmTranslatedLabel`.
+ */
+export function tryRecoverLlmGimmickPayloadFromThinking(
+  thinking: string,
+  allowedKeys?: ReadonlySet<string>,
+  indexToKey?: ReadonlyMap<string, string>,
+  keyToRawSource?: ReadonlyMap<string, string>,
+  onRejected?: LlmLabelRejectedCallback
+): ParsedLlmGimmickPayload | null {
+  if (!thinking || !thinking.trim()) return null;
+
+  // 1) Fenced JSON or strict-equals code blocks (scan from last block backward)
+  const fenceMatches = Array.from(
+    thinking.matchAll(/```(?:json|text|txt)?\s*([\s\S]*?)(?:```|$)/gi)
+  );
+  for (let i = fenceMatches.length - 1; i >= 0; i -= 1) {
+    const body = fenceMatches[i][1]?.trim();
+    if (!body) continue;
+    if (body.includes('{')) {
+      const fromJson = tryParseJsonCandidates(
+        body,
+        allowedKeys,
+        indexToKey,
+        keyToRawSource,
+        onRejected
+      );
+      if (fromJson && Object.keys(fromJson.labels).length > 0) return fromJson;
+    }
+    const fromLines = tryParseLineBasedGimmickPayload(
+      body,
+      allowedKeys,
+      indexToKey,
+      true,
+      keyToRawSource,
+      onRejected
+    );
+    if (fromLines && Object.keys(fromLines.labels).length > 0) return fromLines;
+  }
+
+  // 2) Structured `{"labels": ...}` block inside thinking
+  const structuredIdx = thinking.search(/\{\s*"labels"\s*:/i);
+  if (structuredIdx >= 0) {
+    const fromStructured = tryParseJsonCandidates(
+      thinking.slice(structuredIdx),
+      allowedKeys,
+      indexToKey,
+      keyToRawSource,
+      onRejected
+    );
+    if (fromStructured && Object.keys(fromStructured.labels).length > 0) {
+      return fromStructured;
+    }
+  }
+
+  // 3) Explicit JSON object inside thinking (prefer final `{...}` object)
+  const bracePositions: number[] = [];
+  for (let idx = thinking.indexOf('{'); idx !== -1; idx = thinking.indexOf('{', idx + 1)) {
+    bracePositions.push(idx);
+  }
+  for (let i = bracePositions.length - 1; i >= 0; i -= 1) {
+    const slice = thinking.slice(bracePositions[i]);
+    const fromBrace = tryParseJsonCandidates(
+      slice,
+      allowedKeys,
+      indexToKey,
+      keyToRawSource,
+      onRejected
+    );
+    if (fromBrace && Object.keys(fromBrace.labels).length > 0) {
+      return fromBrace;
+    }
+  }
+
+  // 4) Strict `번호=한국어` lines only (never numbered prose lists like `1. ...`)
+  const fromStrictLines = tryParseLineBasedGimmickPayload(
+    thinking,
+    allowedKeys,
+    indexToKey,
+    true,
+    keyToRawSource,
+    onRejected
+  );
+  if (fromStrictLines && Object.keys(fromStrictLines.labels).length > 0) {
+    return fromStrictLines;
+  }
+  return null;
 }
 
 /**
@@ -2431,7 +2625,9 @@ function tryParseStructuredOrLinePayload(
 export function tryParseLlmGimmickPayload(
   text: string,
   allowedKeys?: ReadonlySet<string>,
-  indexToKey?: ReadonlyMap<string, string>
+  indexToKey?: ReadonlyMap<string, string>,
+  keyToRawSource?: ReadonlyMap<string, string>,
+  onRejected?: LlmLabelRejectedCallback
 ): ParsedLlmGimmickPayload | null {
   if (!text || !text.trim()) return null;
 
@@ -2447,48 +2643,39 @@ export function tryParseLlmGimmickPayload(
   // 3) Strip unclosed trailing <think>... or <thought>... block
   const unclosedTagMatch = /<(?:think|thought)\b[^>]*>/i.exec(cleaned);
   if (!unclosedTagMatch) {
-    return tryParseStructuredOrLinePayload(cleaned, allowedKeys, indexToKey, false);
+    return tryParseStructuredOrLinePayload(
+      cleaned,
+      allowedKeys,
+      indexToKey,
+      false,
+      keyToRawSource,
+      onRejected
+    );
   }
 
   const beforeUnclosed = cleaned.slice(0, unclosedTagMatch.index).trim();
   if (beforeUnclosed) {
-    const parsedBefore = tryParseStructuredOrLinePayload(beforeUnclosed, allowedKeys, indexToKey, false);
+    const parsedBefore = tryParseStructuredOrLinePayload(
+      beforeUnclosed,
+      allowedKeys,
+      indexToKey,
+      false,
+      keyToRawSource,
+      onRejected
+    );
     if (parsedBefore) return parsedBefore;
   }
 
   // 4) Fallback: if an unclosed <think>/<thought> preceded an explicit JSON or `번호=번역` payload, recover only explicit payload
   const insideUnclosed = cleaned.slice(unclosedTagMatch.index + unclosedTagMatch[0].length).trim();
   if (!insideUnclosed) return null;
-  const fencedInUnclosed = insideUnclosed.match(/```(?:json|text|txt)?\s*([\s\S]*?)(?:```|$)/i);
-  if (fencedInUnclosed?.[1]) {
-    const fromFence = tryParseStructuredOrLinePayload(
-      fencedInUnclosed[1].trim(),
-      allowedKeys,
-      indexToKey,
-      false
-    );
-    if (fromFence) return fromFence;
-  }
-  const structuredIdx = insideUnclosed.search(/\{\s*"labels"\s*:/i);
-  if (structuredIdx >= 0) {
-    const fromStructured = tryParseJsonCandidates(
-      insideUnclosed.slice(structuredIdx),
-      allowedKeys,
-      indexToKey
-    );
-    if (fromStructured) return fromStructured;
-  }
-  const braceIdx = insideUnclosed.indexOf('{');
-  if (braceIdx >= 0) {
-    const fromBrace = tryParseJsonCandidates(
-      insideUnclosed.slice(braceIdx),
-      allowedKeys,
-      indexToKey
-    );
-    if (fromBrace) return fromBrace;
-  }
-  // Inside unclosed thinking text, only recover strict `번호=번역` lines so numbered thought lists never false-match
-  return tryParseLineBasedGimmickPayload(insideUnclosed, allowedKeys, indexToKey, true);
+  return tryRecoverLlmGimmickPayloadFromThinking(
+    insideUnclosed,
+    allowedKeys,
+    indexToKey,
+    keyToRawSource,
+    onRejected
+  );
 }
 
 function isMeaningfulExistingLabel(
@@ -2500,6 +2687,7 @@ function isMeaningfulExistingLabel(
   const trimmed = existing.trim();
   if (!trimmed) return false;
   if (PURE_KEY_CODE_RE.test(trimmed)) return false;
+  if (UNTRANSLATED_CJK_KANA_RE.test(trimmed)) return false;
   if (trimmed.toLowerCase() === originalCode.trim().toLowerCase()) return false;
   if (trimmed.toLowerCase() === rawText.trim().toLowerCase() && PURE_KEY_CODE_RE.test(rawText.trim())) {
     return false;
@@ -2520,6 +2708,8 @@ export interface TranslatePackGimmicksResult {
   llmTranslatedCount: number;
   offlineFallbackCount: number;
   skippedResolvedCount: number;
+  cjkRejectedCount: number;
+  remainingUntranslatedCount: number;
   completedChunks: number;
   totalChunks: number;
   aborted?: boolean;
@@ -2530,8 +2720,19 @@ export function formatGimmickTranslationToast(
   res: TranslatePackGimmicksResult,
   mappedMoodCount: number
 ): { message: string; tone: 'success' | 'warning' } {
+  const remainingCount = Math.max(0, res.remainingUntranslatedCount ?? 0);
+  const rejectedCount = Math.max(0, res.cjkRejectedCount ?? 0);
+  const hasUntranslated = remainingCount > 0 || rejectedCount > 0;
+  const unresolvedCount = remainingCount > 0 ? remainingCount : rejectedCount;
+
   if (res.fallbackReason === 'aborted') {
     if (res.llmTranslatedCount > 0) {
+      if (hasUntranslated) {
+        return {
+          message: `기믹 이름 번역을 취소했습니다. 완료된 AI 번역 ${res.llmTranslatedCount}개는 반영했고 미번역 ${unresolvedCount}개가 남아 있습니다.`,
+          tone: 'warning',
+        };
+      }
       const tail =
         res.offlineFallbackCount > 0
           ? `나머지 ${res.offlineFallbackCount}개는 오프라인 사전으로 보충했습니다.`
@@ -2541,25 +2742,45 @@ export function formatGimmickTranslationToast(
         tone: 'warning',
       };
     }
+    if (hasUntranslated) {
+      return {
+        message: `기믹 이름 번역을 취소했습니다. AI 번역 0개이며 미번역 ${unresolvedCount}개가 남아 있습니다.`,
+        tone: 'warning',
+      };
+    }
     return {
       message: '기믹 이름 번역을 취소했습니다. 기존 표시명과 오프라인 결과를 유지합니다.',
       tone: 'warning',
     };
   }
 
-  const isPartialSuccess =
+  const isIncompleteLlm =
     res.llmTranslatedCount > 0 &&
-    (Boolean(res.fallbackReason) || (res.totalChunks > 0 && res.completedChunks < res.totalChunks));
+    (Boolean(res.fallbackReason) ||
+      hasUntranslated ||
+      (res.totalChunks > 0 && res.completedChunks < res.totalChunks));
 
-  if (isPartialSuccess) {
+  if (isIncompleteLlm) {
     const reasonPrefix =
       res.fallbackReason === 'timeout'
         ? '일부 구간에서 AI 응답 시간이 초과되어'
-        : res.fallbackReason === 'parse_error'
-          ? '일부 AI 응답 형식을 해석하지 못해'
-          : res.fallbackReason === 'unavailable'
-            ? '중간에 AI 연결이 끊겨'
-            : '일부 구간만 완료되어';
+        : res.fallbackReason === 'unavailable'
+          ? '중간에 AI 연결이 끊겨'
+          : rejectedCount > 0
+            ? '일부 항목에 한자나 미번역 문구가 남아'
+            : res.fallbackReason === 'parse_error'
+              ? '일부 AI 응답 형식을 해석하지 못해'
+              : hasUntranslated
+                ? '일부 항목이 번역되지 않아'
+                : '일부 구간만 완료되어';
+
+    if (hasUntranslated) {
+      return {
+        message: `${reasonPrefix} AI 번역 ${res.llmTranslatedCount}개를 반영했고 미번역 ${unresolvedCount}개가 남아 있습니다.`,
+        tone: 'warning',
+      };
+    }
+
     const tail =
       res.offlineFallbackCount > 0
         ? `나머지 ${res.offlineFallbackCount}개는 오프라인 사전으로 보충했습니다.`
@@ -2570,7 +2791,7 @@ export function formatGimmickTranslationToast(
     };
   }
 
-  if (res.llmTranslatedCount > 0) {
+  if (res.llmTranslatedCount > 0 && !hasUntranslated) {
     if (res.offlineFallbackCount > 0) {
       return {
         message: `AI 번역 ${res.llmTranslatedCount}개와 오프라인 사전 ${res.offlineFallbackCount}개를 반영하고 대화 감정 ${mappedMoodCount}종을 자동 연결했습니다.`,
@@ -2584,20 +2805,53 @@ export function formatGimmickTranslationToast(
   }
 
   if (res.fallbackReason === 'timeout') {
+    if (hasUntranslated) {
+      const offlinePart =
+        res.translatedCount > 0 ? `와 오프라인 사전 ${res.translatedCount}개` : '';
+      return {
+        message: `AI 응답 시간이 초과되어 AI 번역 0개${offlinePart}만 반영되었고 미번역 ${unresolvedCount}개가 남아 있습니다.`,
+        tone: 'warning',
+      };
+    }
     return {
       message: `AI 응답 시간이 초과되어 오프라인 사전으로 전환했습니다. 기믹 ${res.translatedCount}개와 감정 ${mappedMoodCount}종을 반영했습니다.`,
       tone: 'warning',
     };
   }
   if (res.fallbackReason === 'parse_error') {
+    if (hasUntranslated) {
+      const offlinePart =
+        res.translatedCount > 0 ? `와 오프라인 사전 ${res.translatedCount}개` : '';
+      return {
+        message: `AI 번역 응답 형식을 해석하지 못해 AI 번역 0개${offlinePart}만 반영되었고 미번역 ${unresolvedCount}개가 남아 있습니다.`,
+        tone: 'warning',
+      };
+    }
     return {
       message: `AI 번역 응답 형식을 해석하지 못해 오프라인 사전으로 전환했습니다. 기믹 ${res.translatedCount}개와 감정 ${mappedMoodCount}종을 반영했습니다.`,
       tone: 'warning',
     };
   }
   if (res.fallbackReason === 'unavailable') {
+    if (hasUntranslated) {
+      const offlinePart =
+        res.translatedCount > 0 ? `와 오프라인 사전 ${res.translatedCount}개` : '';
+      return {
+        message: `AI 모델을 사용할 수 없어 AI 번역 0개${offlinePart}만 반영되었고 미번역 ${unresolvedCount}개가 남아 있습니다.`,
+        tone: 'warning',
+      };
+    }
     return {
       message: `AI 모델을 사용할 수 없어 오프라인 사전으로 전환했습니다. 기믹 ${res.translatedCount}개와 감정 ${mappedMoodCount}종을 반영했습니다.`,
+      tone: 'warning',
+    };
+  }
+
+  if (hasUntranslated) {
+    const offlinePart =
+      res.translatedCount > 0 ? `와 오프라인 사전 ${res.translatedCount}개` : '';
+    return {
+      message: `AI 번역 0개${offlinePart}만 반영되었고 미번역 ${unresolvedCount}개가 남아 있습니다.`,
       tone: 'warning',
     };
   }
@@ -2608,13 +2862,200 @@ export function formatGimmickTranslationToast(
   };
 }
 
+function buildGimmickChunkJsonSchema(itemCount: number): Record<string, unknown> {
+  const properties: Record<string, { type: 'string' }> = {};
+  const required: string[] = [];
+  for (let i = 1; i <= itemCount; i += 1) {
+    const key = String(i);
+    properties[key] = { type: 'string' };
+    required.push(key);
+  }
+  return {
+    type: 'object',
+    properties,
+    required,
+    additionalProperties: false,
+  };
+}
+
+function computeGimmickChunkMaxTokens(itemCount: number, isReinforcePass = false): number {
+  const estimated = isReinforcePass ? itemCount * 192 + 768 : itemCount * 160 + 512;
+  return Math.min(MAX_GIMMICK_LLM_MAX_TOKENS, Math.max(MIN_GIMMICK_LLM_MAX_TOKENS, estimated));
+}
+
+const GIMMICK_JSON_SYSTEM_PROMPT =
+  'Live2D 아바타 표정·의상·소품 이름 한국어 번역기입니다. 입력의 각 번호 키마다 한자·일본어 가나·영어·괄호·설명 없이 자연스럽고 짧은 순수 한국어 버튼명만 값으로 채운 JSON 객체를 즉시 출력하세요.';
+
+const GIMMICK_PLAIN_SYSTEM_PROMPT =
+  'Live2D 아바타 표정·의상·소품 이름 한국어 번역기입니다. 생각 과정, 설명, 코드블록, 괄호, 한자·일본어 가나·영어 없이 각 줄을 `번호=자연스러운 한국어 버튼명` 형식으로만 즉시 출력하세요.';
+
+const GIMMICK_REINFORCE_JSON_SYSTEM_PROMPT =
+  'Live2D 아바타 기믹 이름 한국어 보강 번역기입니다. 한자·일본어 가나·영어를 한 글자도 남기지 말고, 각 번호 키마다 자연스럽고 짧은 순수 한국어 버튼명만 담은 JSON 객체를 즉시 출력하세요.';
+
+const GIMMICK_REINFORCE_PLAIN_SYSTEM_PROMPT =
+  'Live2D 아바타 기믹 이름 한국어 보강 번역기입니다. 한자·일본어 가나·영어·설명·괄호를 한 글자도 남기지 말고 각 줄을 `번호=순수 한국어 버튼명` 형식으로만 즉시 출력하세요.';
+
+type GimmickLlmChatFn = (req: {
+  system: string;
+  messages: Array<{ role: 'user'; content: string }>;
+  runtime?: CompanionLlmRuntime;
+  jsonSchema?: Record<string, unknown>;
+  temperature?: number;
+  maxTokens?: number;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+}) => Promise<{ text: string; thinking?: string }>;
+
+async function invokeGimmickLlmChunk(params: {
+  chatFn: GimmickLlmChatFn;
+  system: string;
+  userContent: string;
+  runtime: CompanionLlmRuntime;
+  jsonSchema?: Record<string, unknown>;
+  temperature: number;
+  maxTokens: number;
+  timeoutMs: number;
+  externalSignal?: AbortSignal;
+}): Promise<
+  | { ok: true; res: { text: string; thinking?: string } }
+  | { ok: false; kind: 'aborted' | 'timeout' | 'error'; error?: unknown }
+> {
+  if (params.externalSignal?.aborted) {
+    return { ok: false, kind: 'aborted' };
+  }
+
+  const chunkController = new AbortController();
+  let timedOut = false;
+  let userAborted = Boolean(params.externalSignal?.aborted);
+  let timerId: ReturnType<typeof setTimeout> | null = null;
+
+  const onExternalAbort = () => {
+    userAborted = true;
+    chunkController.abort(params.externalSignal?.reason ?? new Error('aborted'));
+  };
+
+  if (params.externalSignal) {
+    if (params.externalSignal.aborted) {
+      userAborted = true;
+      chunkController.abort(params.externalSignal.reason ?? new Error('aborted'));
+    } else {
+      params.externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
+
+  try {
+    const res = await new Promise<{ text: string; thinking?: string }>((resolve, reject) => {
+      const onChunkAbort = () => {
+        reject(new Error(userAborted ? '__USER_ABORTED__' : '__CHUNK_TIMEOUT__'));
+      };
+      if (chunkController.signal.aborted) {
+        onChunkAbort();
+        return;
+      }
+      chunkController.signal.addEventListener('abort', onChunkAbort, { once: true });
+      timerId = setTimeout(() => {
+        timedOut = true;
+        chunkController.abort(new Error('timeout'));
+      }, params.timeoutMs);
+
+      Promise.resolve(
+        params.chatFn({
+          system: params.system,
+          messages: [{ role: 'user', content: params.userContent }],
+          runtime: params.runtime,
+          ...(params.jsonSchema ? { jsonSchema: params.jsonSchema } : {}),
+          temperature: params.temperature,
+          maxTokens: params.maxTokens,
+          timeoutMs: params.timeoutMs,
+          signal: chunkController.signal,
+        })
+      ).then(
+        (val) => {
+          chunkController.signal.removeEventListener('abort', onChunkAbort);
+          resolve(val);
+        },
+        (err) => {
+          chunkController.signal.removeEventListener('abort', onChunkAbort);
+          reject(err);
+        }
+      );
+    });
+
+    if (userAborted || params.externalSignal?.aborted) {
+      return { ok: false, kind: 'aborted' };
+    }
+    return { ok: true, res };
+  } catch (err) {
+    if (
+      userAborted ||
+      params.externalSignal?.aborted ||
+      (err instanceof Error && err.message === '__USER_ABORTED__')
+    ) {
+      return { ok: false, kind: 'aborted', error: err };
+    }
+    if (timedOut || isTimeoutErrorLike(err)) {
+      return { ok: false, kind: 'timeout', error: err };
+    }
+    return { ok: false, kind: 'error', error: err };
+  } finally {
+    if (timerId !== null) {
+      clearTimeout(timerId);
+      timerId = null;
+    }
+    if (params.externalSignal) {
+      params.externalSignal.removeEventListener('abort', onExternalAbort);
+    }
+  }
+}
+
+function parseGimmickChunkResponse(
+  res: { text?: string; thinking?: string } | null | undefined,
+  chunkKeySet: ReadonlySet<string>,
+  indexToKey: ReadonlyMap<string, string>,
+  keyToRawSource: ReadonlyMap<string, string>
+): {
+  parsed: ParsedLlmGimmickPayload | null;
+  rejectedCjkKeys: Set<string>;
+  rejectedOtherKeys: Set<string>;
+} {
+  const rejectedCjkKeys = new Set<string>();
+  const rejectedOtherKeys = new Set<string>();
+  const onRejected: LlmLabelRejectedCallback = (key, _cleaned, hasCjkOrKana) => {
+    if (hasCjkOrKana) rejectedCjkKeys.add(key);
+    else rejectedOtherKeys.add(key);
+  };
+
+  let parsed = tryParseLlmGimmickPayload(
+    res?.text ?? '',
+    chunkKeySet,
+    indexToKey,
+    keyToRawSource,
+    onRejected
+  );
+
+  if ((!parsed || Object.keys(parsed.labels).length === 0) && res?.thinking?.trim()) {
+    const fromThinking = tryRecoverLlmGimmickPayloadFromThinking(
+      res.thinking,
+      chunkKeySet,
+      indexToKey,
+      keyToRawSource,
+      onRejected
+    );
+    if (fromThinking && Object.keys(fromThinking.labels).length > 0) {
+      parsed = fromThinking;
+    }
+  }
+
+  return { parsed, rejectedCjkKeys, rejectedOtherKeys };
+}
+
 /**
  * Batch-translates Live2D quick action & expression display labels to Korean via
  * `window.rona.llm.chat` (using existing `llm` permission only) with selective
- * pre-filtering, ultra-lightweight 6~8 item chunks (`번호=한국어 표시명`),
- * realistic local-LLM timeouts (50s first chunk / 38s subsequent), partial-success
- * preservation, external AbortSignal cancellation, existing-label protection, and
- * post-pass 6-emotion inference.
+ * pre-filtering, JSON Schema structured output (with automatic plain-line fallback),
+ * reasoning-safe token budget (1024..2048), `res.thinking` auxiliary recovery,
+ * strict CJK/kana/echo validation, 1-pass reinforcement retry for missing/rejected items,
+ * external AbortSignal cancellation, existing-label protection, and post-pass 6-emotion inference.
  */
 export async function translatePackGimmickLabels(params: {
   quickActions: Live2dQuickAction[];
@@ -2630,15 +3071,7 @@ export async function translatePackGimmickLabels(params: {
   chunkTimeoutMs?: number;
   signal?: AbortSignal;
   onProgress?: (progress: TranslatePackGimmicksProgress) => void;
-  llmChatFn?: (req: {
-    system: string;
-    messages: Array<{ role: 'user'; content: string }>;
-    runtime?: CompanionLlmRuntime;
-    temperature?: number;
-    maxTokens?: number;
-    timeoutMs?: number;
-    signal?: AbortSignal;
-  }) => Promise<{ text: string }>;
+  llmChatFn?: GimmickLlmChatFn;
 }): Promise<TranslatePackGimmicksResult> {
   const nextLabels: Record<string, string> = { ...params.existingLabels };
   const keyIndex =
@@ -2712,18 +3145,10 @@ export async function translatePackGimmickLabels(params: {
     }
   }
 
-  const chatFn =
+  const chatFn: GimmickLlmChatFn | null =
     params.llmChatFn ??
     (typeof window !== 'undefined' && typeof window.rona?.llm?.chat === 'function'
-      ? (req: {
-          system: string;
-          messages: Array<{ role: 'user'; content: string }>;
-          runtime?: CompanionLlmRuntime;
-          temperature?: number;
-          maxTokens?: number;
-          timeoutMs?: number;
-          signal?: AbortSignal;
-        }) => window.rona!.llm.chat(req)
+      ? (req) => window.rona!.llm.chat(req)
       : null);
 
   let usedLlm = false;
@@ -2733,8 +3158,10 @@ export async function translatePackGimmickLabels(params: {
   let completedChunks = 0;
   let fallbackReason: GimmickTranslationFallbackReason | undefined;
   let aborted = false;
+  let disableJsonSchemaForRun = false;
   const llmResults: Record<string, string> = {};
   const llmMoodCandidates: Partial<Record<BuiltInMoodKey, string>> = {};
+  const cjkRejectedKeys = new Set<string>();
 
   // Exclude items that already have valid Korean display labels or complete offline translations
   const translatableForLlm = sourceItems.filter((item) => {
@@ -2744,6 +3171,7 @@ export async function translatePackGimmickLabels(params: {
     }
     return item.fromKeyTxt || !PURE_KEY_CODE_RE.test(item.rawText);
   });
+  const translatableKeySet = new Set(translatableForLlm.map((item) => item.key));
 
   const chunkSize = Math.max(
     1,
@@ -2771,7 +3199,169 @@ export async function translatePackGimmickLabels(params: {
     fallbackReason = 'unavailable';
   }
 
+  const runtime = params.runtime ?? 'auto';
+
+  const executeChunkWithSchemaFallback = async (
+    chunk: typeof translatableForLlm,
+    timeoutMs: number,
+    isReinforcePass: boolean
+  ): Promise<
+    | {
+        status: 'ok';
+        parsed: ParsedLlmGimmickPayload | null;
+        rejectedCjkKeys: Set<string>;
+      }
+    | { status: 'aborted' | 'timeout' | 'unavailable' }
+  > => {
+    const chunkKeySet = new Set<string>();
+    const indexToKey = new Map<string, string>();
+    const keyToRawSource = new Map<string, string>();
+    const numberedLines: string[] = [];
+
+    for (let i = 0; i < chunk.length; i += 1) {
+      const item = chunk[i];
+      const numKey = String(i + 1);
+      chunkKeySet.add(item.key);
+      indexToKey.set(numKey, item.key);
+      keyToRawSource.set(item.key, item.rawText);
+      numberedLines.push(`${numKey}=${item.rawText}`);
+    }
+
+    const userContent = numberedLines.join('\n');
+    const maxTokens = computeGimmickChunkMaxTokens(chunk.length, isReinforcePass);
+    const jsonSystem = isReinforcePass
+      ? GIMMICK_REINFORCE_JSON_SYSTEM_PROMPT
+      : GIMMICK_JSON_SYSTEM_PROMPT;
+    const plainSystem = isReinforcePass
+      ? GIMMICK_REINFORCE_PLAIN_SYSTEM_PROMPT
+      : GIMMICK_PLAIN_SYSTEM_PROMPT;
+
+    if (!disableJsonSchemaForRun) {
+      const primary = await invokeGimmickLlmChunk({
+        chatFn: chatFn!,
+        system: jsonSystem,
+        userContent,
+        runtime,
+        jsonSchema: buildGimmickChunkJsonSchema(chunk.length),
+        temperature: 0.15,
+        maxTokens,
+        timeoutMs,
+        externalSignal: params.signal,
+      });
+
+      if (!primary.ok) {
+        if (primary.kind === 'aborted') return { status: 'aborted' };
+        if (primary.kind === 'timeout') return { status: 'timeout' };
+        // Provider error while passing jsonSchema: retry once in plain `번호=한국어` mode
+        const plainFallback = await invokeGimmickLlmChunk({
+          chatFn: chatFn!,
+          system: plainSystem,
+          userContent,
+          runtime,
+          temperature: 0.15,
+          maxTokens,
+          timeoutMs,
+          externalSignal: params.signal,
+        });
+        if (!plainFallback.ok) {
+          if (plainFallback.kind === 'aborted') return { status: 'aborted' };
+          if (plainFallback.kind === 'timeout') return { status: 'timeout' };
+          return { status: 'unavailable' };
+        }
+        disableJsonSchemaForRun = true;
+        const parsedFb = parseGimmickChunkResponse(
+          plainFallback.res,
+          chunkKeySet,
+          indexToKey,
+          keyToRawSource
+        );
+        return {
+          status: 'ok',
+          parsed: parsedFb.parsed,
+          rejectedCjkKeys: parsedFb.rejectedCjkKeys,
+        };
+      }
+
+      const primaryParsed = parseGimmickChunkResponse(
+        primary.res,
+        chunkKeySet,
+        indexToKey,
+        keyToRawSource
+      );
+      const rawTextTrimmed = primary.res?.text?.trim() ?? '';
+      const isEmptySchemaResponse =
+        (!primaryParsed.parsed || Object.keys(primaryParsed.parsed.labels).length === 0) &&
+        primaryParsed.rejectedCjkKeys.size === 0 &&
+        (!rawTextTrimmed || /^\{\s*\}$/.test(rawTextTrimmed));
+
+      if (!isEmptySchemaResponse) {
+        return {
+          status: 'ok',
+          parsed: primaryParsed.parsed,
+          rejectedCjkKeys: primaryParsed.rejectedCjkKeys,
+        };
+      }
+
+      // Empty response under jsonSchema: automatically fall back once to plain `번호=한국어` mode
+      const plainFallback = await invokeGimmickLlmChunk({
+        chatFn: chatFn!,
+        system: plainSystem,
+        userContent,
+        runtime,
+        temperature: 0.15,
+        maxTokens,
+        timeoutMs,
+        externalSignal: params.signal,
+      });
+      if (!plainFallback.ok) {
+        if (plainFallback.kind === 'aborted') return { status: 'aborted' };
+        if (plainFallback.kind === 'timeout') return { status: 'timeout' };
+        return { status: 'unavailable' };
+      }
+      const parsedFb = parseGimmickChunkResponse(
+        plainFallback.res,
+        chunkKeySet,
+        indexToKey,
+        keyToRawSource
+      );
+      return {
+        status: 'ok',
+        parsed: parsedFb.parsed,
+        rejectedCjkKeys: parsedFb.rejectedCjkKeys,
+      };
+    }
+
+    // Plain mode directly when jsonSchema was disabled after a provider error earlier in this run
+    const plainCall = await invokeGimmickLlmChunk({
+      chatFn: chatFn!,
+      system: plainSystem,
+      userContent,
+      runtime,
+      temperature: 0.15,
+      maxTokens,
+      timeoutMs,
+      externalSignal: params.signal,
+    });
+    if (!plainCall.ok) {
+      if (plainCall.kind === 'aborted') return { status: 'aborted' };
+      if (plainCall.kind === 'timeout') return { status: 'timeout' };
+      return { status: 'unavailable' };
+    }
+    const parsedPlain = parseGimmickChunkResponse(
+      plainCall.res,
+      chunkKeySet,
+      indexToKey,
+      keyToRawSource
+    );
+    return {
+      status: 'ok',
+      parsed: parsedPlain.parsed,
+      rejectedCjkKeys: parsedPlain.rejectedCjkKeys,
+    };
+  };
+
   if (chatFn && translatableForLlm.length > 0) {
+    // Pass 1: Primary chunk loop
     for (let chunkIdx = 0; chunkIdx < totalChunks; chunkIdx += 1) {
       if (params.signal?.aborted) {
         aborted = true;
@@ -2780,20 +3370,8 @@ export async function translatePackGimmickLabels(params: {
       }
 
       const chunk = translatableForLlm.slice(chunkIdx * chunkSize, (chunkIdx + 1) * chunkSize);
-      const chunkKeySet = new Set<string>();
-      const indexToKey = new Map<string, string>();
-      const numberedLines: string[] = [];
-      for (let i = 0; i < chunk.length; i += 1) {
-        const item = chunk[i];
-        const numKey = String(i + 1);
-        chunkKeySet.add(item.key);
-        indexToKey.set(numKey, item.key);
-        numberedLines.push(`${numKey}=${item.rawText}`);
-      }
-
       const activeChunkTimeoutMs =
         chunkIdx === 0 ? firstChunkTimeoutMs : subsequentChunkTimeoutMs;
-      const chunkMaxTokens = Math.min(256, Math.max(96, chunk.length * 24 + 32));
 
       params.onProgress?.({
         currentChunk: chunkIdx + 1,
@@ -2801,122 +3379,125 @@ export async function translatePackGimmickLabels(params: {
         message: `기믹 이름 번역 중 ${chunkIdx + 1}/${totalChunks}`,
       });
 
-      const chunkController = new AbortController();
-      let timedOut = false;
-      let userAborted = Boolean(params.signal?.aborted);
-      let timerId: ReturnType<typeof setTimeout> | null = null;
-      const onExternalAbort = () => {
-        userAborted = true;
-        chunkController.abort(params.signal?.reason ?? new Error('aborted'));
-      };
-      if (params.signal) {
-        if (params.signal.aborted) {
-          userAborted = true;
-          chunkController.abort(params.signal.reason ?? new Error('aborted'));
+      const outcome = await executeChunkWithSchemaFallback(chunk, activeChunkTimeoutMs, false);
+      if (outcome.status !== 'ok') {
+        if (outcome.status === 'aborted') {
+          aborted = true;
+          fallbackReason = 'aborted';
         } else {
-          params.signal.addEventListener('abort', onExternalAbort, { once: true });
+          fallbackReason = outcome.status;
+        }
+        break;
+      }
+
+      let acceptedInChunk = 0;
+      if (outcome.parsed) {
+        for (const [k, v] of Object.entries(outcome.parsed.labels)) {
+          if (v) {
+            llmResults[k] = v;
+            cjkRejectedKeys.delete(k);
+            acceptedInChunk += 1;
+          }
+        }
+        for (const [mk, mv] of Object.entries(outcome.parsed.moods)) {
+          if (mv && !llmMoodCandidates[mk as BuiltInMoodKey]) {
+            llmMoodCandidates[mk as BuiltInMoodKey] = mv;
+          }
+        }
+      }
+      for (const rk of outcome.rejectedCjkKeys) {
+        if (!llmResults[rk]) {
+          cjkRejectedKeys.add(rk);
         }
       }
 
-      try {
-        const res = await new Promise<{ text: string }>((resolve, reject) => {
-          const onChunkAbort = () => {
-            reject(new Error(userAborted ? '__USER_ABORTED__' : '__CHUNK_TIMEOUT__'));
-          };
-          if (chunkController.signal.aborted) {
-            onChunkAbort();
-            return;
-          }
-          chunkController.signal.addEventListener('abort', onChunkAbort, { once: true });
-          timerId = setTimeout(() => {
-            timedOut = true;
-            chunkController.abort(new Error('timeout'));
-          }, activeChunkTimeoutMs);
+      if (acceptedInChunk > 0) {
+        usedLlm = true;
+        completedChunks += 1;
+      }
+      if (acceptedInChunk < chunk.length) {
+        fallbackReason = fallbackReason ?? 'parse_error';
+      }
+    }
 
-          Promise.resolve(
-            chatFn({
-              system:
-                'Live2D 아바타 표정·의상·소품 이름 번역기입니다. 생각 과정, 설명, 코드블록, 괄호, 추론 태그(<think>, <thought>) 없이 각 줄을 `번호=자연스러운 한국어 버튼명` 형식으로만 즉시 출력하세요.',
-              messages: [{ role: 'user', content: numberedLines.join('\n') }],
-              runtime: params.runtime ?? 'auto',
-              temperature: 0.15,
-              maxTokens: chunkMaxTokens,
-              timeoutMs: activeChunkTimeoutMs,
-              signal: chunkController.signal,
-            })
-          ).then(
-            (val) => {
-              chunkController.signal.removeEventListener('abort', onChunkAbort);
-              resolve(val);
-            },
-            (err) => {
-              chunkController.signal.removeEventListener('abort', onChunkAbort);
-              reject(err);
-            }
-          );
-        });
+    // Pass 2: Single reinforcement retry pass for missing or CJK-rejected items
+    const missingAfterPass1 = translatableForLlm.filter((item) => !llmResults[item.key]);
+    const canRunReinforcePass =
+      missingAfterPass1.length > 0 &&
+      !aborted &&
+      !params.signal?.aborted &&
+      fallbackReason !== 'unavailable' &&
+      fallbackReason !== 'timeout';
 
-        if (userAborted || params.signal?.aborted) {
+    if (canRunReinforcePass) {
+      const reinforceChunkSize = Math.min(DEFAULT_GIMMICK_LLM_REINFORCE_CHUNK_SIZE, chunkSize);
+      const reinforceTotalChunks = Math.ceil(missingAfterPass1.length / reinforceChunkSize);
+
+      for (let rIdx = 0; rIdx < reinforceTotalChunks; rIdx += 1) {
+        if (params.signal?.aborted) {
           aborted = true;
           fallbackReason = 'aborted';
           break;
         }
 
-        const parsed = tryParseLlmGimmickPayload(res?.text ?? '', chunkKeySet, indexToKey);
-        if (parsed && Object.keys(parsed.labels).length > 0) {
-          usedLlm = true;
-          completedChunks += 1;
-          for (const [k, v] of Object.entries(parsed.labels)) {
-            if (v) llmResults[k] = v;
+        const rChunk = missingAfterPass1.slice(
+          rIdx * reinforceChunkSize,
+          (rIdx + 1) * reinforceChunkSize
+        );
+        params.onProgress?.({
+          currentChunk: rIdx + 1,
+          totalChunks: reinforceTotalChunks,
+          message: `미번역 기믹 보강 번역 중 ${rIdx + 1}/${reinforceTotalChunks}`,
+        });
+
+        const outcome = await executeChunkWithSchemaFallback(
+          rChunk,
+          subsequentChunkTimeoutMs,
+          true
+        );
+        if (outcome.status !== 'ok') {
+          if (outcome.status === 'aborted') {
+            aborted = true;
+            fallbackReason = 'aborted';
+          } else {
+            fallbackReason = outcome.status;
           }
-          for (const [mk, mv] of Object.entries(parsed.moods)) {
+          break;
+        }
+
+        if (outcome.parsed) {
+          for (const [k, v] of Object.entries(outcome.parsed.labels)) {
+            if (v) {
+              llmResults[k] = v;
+              cjkRejectedKeys.delete(k);
+              usedLlm = true;
+            }
+          }
+          for (const [mk, mv] of Object.entries(outcome.parsed.moods)) {
             if (mv && !llmMoodCandidates[mk as BuiltInMoodKey]) {
               llmMoodCandidates[mk as BuiltInMoodKey] = mv;
             }
           }
-        } else {
-          if (parsed) {
-            for (const [mk, mv] of Object.entries(parsed.moods)) {
-              if (mv && !llmMoodCandidates[mk as BuiltInMoodKey]) {
-                llmMoodCandidates[mk as BuiltInMoodKey] = mv;
-              }
-            }
+        }
+        for (const rk of outcome.rejectedCjkKeys) {
+          if (!llmResults[rk]) {
+            cjkRejectedKeys.add(rk);
           }
-          fallbackReason = fallbackReason ?? 'parse_error';
-        }
-      } catch (err) {
-        if (userAborted || params.signal?.aborted || (err instanceof Error && err.message === '__USER_ABORTED__')) {
-          aborted = true;
-          fallbackReason = 'aborted';
-          break;
-        }
-        if (timedOut || isTimeoutErrorLike(err)) {
-          // Stop remaining chunks immediately while preserving all completed chunk LLM translations
-          fallbackReason = 'timeout';
-          break;
-        }
-        // Stop remaining chunks on provider error while preserving already completed chunks
-        fallbackReason = 'unavailable';
-        break;
-      } finally {
-        if (timerId !== null) {
-          clearTimeout(timerId);
-          timerId = null;
-        }
-        if (params.signal) {
-          params.signal.removeEventListener('abort', onExternalAbort);
         }
       }
     }
   }
 
   let translatedCount = 0;
+  let remainingUntranslatedCount = 0;
+
   for (const item of sourceItems) {
-    const fromLlm = llmResults[item.key]?.trim();
-    if (fromLlm) {
-      nextLabels[item.key] = fromLlm;
+    const rawLlm = llmResults[item.key]?.trim();
+    const validLlm = rawLlm ? validateLlmTranslatedLabel(rawLlm, item.rawText) : null;
+    if (validLlm) {
+      nextLabels[item.key] = validLlm;
       if (item.expressionName) {
-        nextLabels[`expr:${item.expressionName}`] = fromLlm;
+        nextLabels[`expr:${item.expressionName}`] = validLlm;
       }
       llmTranslatedCount += 1;
       translatedCount += 1;
@@ -2934,17 +3515,21 @@ export async function translatePackGimmickLabels(params: {
     }
 
     const fromOffline = item.offlineTranslation;
+    const offlineHasCjk = UNTRANSLATED_CJK_KANA_RE.test(fromOffline);
     const unchangedByOffline =
-      !fromOffline || fromOffline.toLowerCase() === item.rawText.trim().toLowerCase();
+      !fromOffline ||
+      offlineHasCjk ||
+      fromOffline.toLowerCase() === item.rawText.trim().toLowerCase();
 
-    // Protect existing meaningful display labels from being overwritten by untranslated fallback codes
+    // Protect existing meaningful non-CJK display labels from being overwritten by untranslated fallback codes
     if (
       unchangedByOffline &&
       isMeaningfulExistingLabel(item.existingCandidate, item.rawText, item.originalCode)
     ) {
-      nextLabels[item.key] = item.existingCandidate.trim();
+      const kept = item.existingCandidate.trim();
+      nextLabels[item.key] = kept;
       if (item.expressionName) {
-        nextLabels[`expr:${item.expressionName}`] = item.existingCandidate.trim();
+        nextLabels[`expr:${item.expressionName}`] = kept;
       }
       continue;
     }
@@ -2954,10 +3539,20 @@ export async function translatePackGimmickLabels(params: {
       if (item.expressionName) {
         nextLabels[`expr:${item.expressionName}`] = fromOffline;
       }
-      offlineFallbackCount += 1;
-      if (fromOffline !== item.rawText || item.fromKeyTxt) {
-        translatedCount += 1;
+
+      if (offlineHasCjk) {
+        // Unregistered CJK/kana remained intact: never count as translated
+        remainingUntranslatedCount += 1;
+      } else {
+        offlineFallbackCount += 1;
+        if (item.completeOfflineKorean || (fromOffline !== item.rawText && HANGUL_RE.test(fromOffline))) {
+          translatedCount += 1;
+        } else if (translatableKeySet.has(item.key) && !HANGUL_RE.test(fromOffline)) {
+          remainingUntranslatedCount += 1;
+        }
       }
+    } else if (translatableKeySet.has(item.key)) {
+      remainingUntranslatedCount += 1;
     }
   }
 
@@ -3000,8 +3595,20 @@ export async function translatePackGimmickLabels(params: {
     overwriteExisting: false,
   });
 
-  if (usedLlm && completedChunks === totalChunks && fallbackReason === 'parse_error') {
-    fallbackReason = undefined;
+  const cjkRejectedCount = cjkRejectedKeys.size;
+
+  if (
+    usedLlm &&
+    remainingUntranslatedCount === 0 &&
+    cjkRejectedCount === 0 &&
+    !aborted &&
+    fallbackReason !== 'timeout' &&
+    fallbackReason !== 'unavailable'
+  ) {
+    if (fallbackReason === 'parse_error') {
+      fallbackReason = undefined;
+    }
+    completedChunks = totalChunks;
   }
 
   return {
@@ -3012,6 +3619,8 @@ export async function translatePackGimmickLabels(params: {
     llmTranslatedCount,
     offlineFallbackCount,
     skippedResolvedCount,
+    cjkRejectedCount,
+    remainingUntranslatedCount,
     completedChunks,
     totalChunks,
     ...(aborted ? { aborted: true } : {}),

@@ -736,7 +736,7 @@ export const AvatarRegistryModal: React.FC<AvatarRegistryModalProps> = ({
           signal: controller.signal,
           onProgress: (progress) => {
             setTranslateProgressText(
-              `기믹 이름 번역 중 ${progress.currentChunk}/${progress.totalChunks}`
+              progress.message || `기믹 이름 번역 중 ${progress.currentChunk}/${progress.totalChunks}`
             );
           },
         });
