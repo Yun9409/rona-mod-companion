@@ -202,6 +202,7 @@ body,
 html[data-companion-overlay="true"],
 html[data-companion-overlay="true"] body,
 html[data-companion-overlay="true"] #root {
+  color-scheme: normal !important;
   background: transparent !important;
   background-color: transparent !important;
 }

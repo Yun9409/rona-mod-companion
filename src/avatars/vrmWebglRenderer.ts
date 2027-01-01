@@ -172,12 +172,14 @@ export class VrmWebglRenderer {
       canvas.getContext('webgl2', {
         alpha: true,
         antialias: true,
+        premultipliedAlpha: true,
         powerPreference: 'default',
         preserveDrawingBuffer: Boolean(params.preserveDrawingBuffer),
       }) ||
       canvas.getContext('webgl', {
         alpha: true,
         antialias: true,
+        premultipliedAlpha: true,
         powerPreference: 'default',
         preserveDrawingBuffer: Boolean(params.preserveDrawingBuffer),
       });
@@ -191,6 +193,7 @@ export class VrmWebglRenderer {
       context: glProbe,
       alpha: true,
       antialias: true,
+      premultipliedAlpha: true,
       powerPreference: 'default',
       preserveDrawingBuffer: Boolean(params.preserveDrawingBuffer),
     });

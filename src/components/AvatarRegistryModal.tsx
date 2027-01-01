@@ -44,6 +44,7 @@ import { getCompanionStorage } from '../services/companionStorage.ts';
 import {
   applyKeyTxtEntriesToQuickActions,
   decodeKeyTxtBytes,
+  formatGimmickTranslationToast,
   inferLive2dMoodBindingsFromLabels,
   parseGimmickKeyTxt,
   resolveExpressionDisplayLabel,
@@ -747,27 +748,8 @@ export const AvatarRegistryModal: React.FC<AvatarRegistryModalProps> = ({
         const mappedMoodCount = Object.values(res.moodBindings).filter(
           (b) => Boolean(b?.expressionName || b?.motionGroup)
         ).length;
-        if (res.fallbackReason === 'aborted') {
-          onToast(
-            '기믹 이름 번역을 취소했습니다. 기존 표시명과 오프라인 결과를 유지합니다.',
-            'warning'
-          );
-        } else if (res.fallbackReason === 'timeout') {
-          onToast(
-            `AI 응답 시간이 초과되어 오프라인 사전으로 전환했습니다. 기믹 ${res.translatedCount}개와 감정 ${mappedMoodCount}종을 반영했습니다.`,
-            'warning'
-          );
-        } else if (res.usedLlm) {
-          onToast(
-            `AI 번역으로 기믹 ${res.translatedCount}개 표시명을 반영하고 대화 감정 ${mappedMoodCount}종을 자동 매핑했습니다.`,
-            'success'
-          );
-        } else {
-          onToast(
-            `오프라인 사전으로 기믹 ${res.translatedCount}개 표시명을 반영하고 대화 감정 ${mappedMoodCount}종을 자동 매핑했습니다.`,
-            'success'
-          );
-        }
+        const toast = formatGimmickTranslationToast(res, mappedMoodCount);
+        onToast(toast.message, toast.tone);
       } catch (err) {
         onToast(err instanceof Error ? err.message : '기믹 이름 번역에 실패했습니다.', 'error');
       } finally {

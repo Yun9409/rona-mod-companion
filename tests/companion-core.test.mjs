@@ -81,10 +81,12 @@ import {
 import {
   DEFAULT_GIMMICK_LLM_CHUNK_SIZE,
   DEFAULT_GIMMICK_LLM_CHUNK_TIMEOUT_MS,
+  DEFAULT_GIMMICK_LLM_FIRST_CHUNK_TIMEOUT_MS,
   applyKeyTxtEntriesToQuickActions,
   decodeKeyTxtBytes,
   expandEquivalentHotkeys,
   extractKeyTxtEntriesFromZipFiles,
+  formatGimmickTranslationToast,
   inferLive2dMoodBindingsFromLabels,
   normalizeHotkeySpec,
   parseGimmickKeyTxt,
@@ -562,7 +564,7 @@ test('manifest.json: enforces 6 minimal permissions and excludes models permissi
 
   assert.equal(manifest.schemaVersion, '1.0');
   assert.equal(manifest.id, 'rona-mod-companion');
-  assert.equal(manifest.version, '1.3.5');
+  assert.equal(manifest.version, '1.3.6');
   assert.equal(manifest.entry, 'index.html');
   assert.equal(manifest.mode, 'workspace-tile');
   assert.equal(manifest.repo, 'Yun9409/rona-mod-companion');
@@ -3042,13 +3044,20 @@ test('v1.3.4 regression 4: desktopOverlayBridge unsupported false fallback and s
   }
 });
 
-test('v1.3.5 regression 1: gimmick translation skips resolved Korean & complete offline labels, enforces small chunks, 20s timeout fail-fast, AbortSignal cancel, and unclosed <think>/truncated JSON recovery', async () => {
-  // Default batch size 12..15 and default chunk timeout 20000ms
-  assert.ok(DEFAULT_GIMMICK_LLM_CHUNK_SIZE >= 12 && DEFAULT_GIMMICK_LLM_CHUNK_SIZE <= 15);
-  assert.equal(DEFAULT_GIMMICK_LLM_CHUNK_TIMEOUT_MS, 20_000);
+test('v1.3.5 regression 1: gimmick translation skips resolved Korean & complete offline labels, enforces small chunks, timeout fail-fast, AbortSignal cancel, and unclosed <think>/truncated JSON recovery', async () => {
+  // v1.3.6 tuned batch size (6..8) and realistic local-LLM timeouts (first 45..55s, subsequent 35..40s)
+  assert.ok(DEFAULT_GIMMICK_LLM_CHUNK_SIZE >= 6 && DEFAULT_GIMMICK_LLM_CHUNK_SIZE <= 8);
+  assert.ok(
+    DEFAULT_GIMMICK_LLM_FIRST_CHUNK_TIMEOUT_MS >= 45_000 &&
+      DEFAULT_GIMMICK_LLM_FIRST_CHUNK_TIMEOUT_MS <= 55_000
+  );
+  assert.ok(
+    DEFAULT_GIMMICK_LLM_CHUNK_TIMEOUT_MS >= 35_000 &&
+      DEFAULT_GIMMICK_LLM_CHUNK_TIMEOUT_MS <= 40_000
+  );
 
   // 1) Resolved Korean existing labels + complete offline dictionary labels are excluded from LLM calls
-  const sentPayloads = [];
+  const sentContents = [];
   const skipActions = [
     { id: 'a-existing-ko', label: 'MysticOrb', originalLabel: 'MysticOrb', category: 'prop', controlType: 'toggle', source: 'expression', expressionName: 'MysticOrb' },
     { id: 'a-offline-complete', label: '外套关闭', originalLabel: '外套关闭', category: 'outfit', controlType: 'toggle', source: 'expression', expressionName: '外套关闭' },
@@ -3065,25 +3074,22 @@ test('v1.3.5 regression 1: gimmick translation skips resolved Korean & complete 
       'a-mixed-cjk': '볼 붉히기 神秘',
     },
     llmChatFn: async (req) => {
-      sentPayloads.push(JSON.parse(req.messages[0].content));
+      sentContents.push(req.messages[0].content);
       return {
-        text: JSON.stringify({
-          labels: {
-            'a-needs-llm-1': '신비한 별빛',
-            'a-needs-llm-2': '성간 헤일로',
-            'a-mixed-cjk': '신비한 홍조',
-          },
-        }),
+        text: '1=신비한 별빛\n2=성간 헤일로\n3=신비한 홍조',
       };
     },
   });
-  assert.equal(sentPayloads.length, 1);
-  assert.equal('a-existing-ko' in sentPayloads[0], false, '이미 확정된 한국어 표시명은 LLM 전송에서 제외되어야 함');
-  assert.equal('a-offline-complete' in sentPayloads[0], false, '오프라인 사전으로 완전 확정되는 항목은 LLM 전송에서 제외되어야 함');
-  assert.equal('a-needs-llm-1' in sentPayloads[0], true);
-  assert.equal('a-needs-llm-2' in sentPayloads[0], true);
-  assert.equal('a-mixed-cjk' in sentPayloads[0], true);
+  assert.equal(sentContents.length, 1);
+  assert.equal(sentContents[0].includes('MysticOrb'), false, '이미 확정된 한국어 표시명은 LLM 전송에서 제외되어야 함');
+  assert.equal(sentContents[0].includes('外套关闭'), false, '오프라인 사전으로 완전 확정되는 항목은 LLM 전송에서 제외되어야 함');
+  assert.equal(sentContents[0].includes('1=神秘星光'), true);
+  assert.equal(sentContents[0].includes('2=AstralHaloV2'), true);
+  assert.equal(sentContents[0].includes('3=볼 붉히기 神秘'), true);
   assert.equal(skipRes.skippedResolvedCount, 2);
+  assert.equal(skipRes.completedChunks, 1);
+  assert.equal(skipRes.totalChunks, 1);
+  assert.equal(skipRes.llmTranslatedCount, 3);
   assert.equal(skipRes.displayLabels['a-existing-ko'], '신비 구슬');
   assert.equal(skipRes.displayLabels['a-offline-complete'], '겉옷 끄기');
   assert.equal(skipRes.displayLabels['a-needs-llm-1'], '신비한 별빛');
@@ -3092,7 +3098,7 @@ test('v1.3.5 regression 1: gimmick translation skips resolved Korean & complete 
   assert.equal(skipRes.fallbackReason, undefined);
 
   // 2) Fail-fast on first chunk timeout: remaining chunks are NOT requested
-  const manyActions = Array.from({ length: 30 }, (_, idx) => ({
+  const manyActions = Array.from({ length: 20 }, (_, idx) => ({
     id: `unk-${idx}`,
     label: `NebulaArtifact${idx}`,
     originalLabel: `NebulaArtifact${idx}`,
@@ -3108,7 +3114,7 @@ test('v1.3.5 regression 1: gimmick translation skips resolved Korean & complete 
   const timeoutRes = await translatePackGimmickLabels({
     quickActions: manyActions,
     expressions: manyExprs,
-    chunkSize: 12,
+    chunkSize: 7,
     chunkTimeoutMs: 80,
     onProgress: (p) => progressEvents.push(p),
     llmChatFn: async () => {
@@ -3120,6 +3126,8 @@ test('v1.3.5 regression 1: gimmick translation skips resolved Korean & complete 
   assert.equal(timeoutCallCount, 1, '첫 청크 타임아웃 시 남은 청크를 추가로 대기하지 않고 즉시 fail-fast 해야 함');
   assert.equal(timeoutRes.fallbackReason, 'timeout');
   assert.equal(timeoutRes.usedLlm, false);
+  assert.equal(timeoutRes.completedChunks, 0);
+  assert.equal(timeoutRes.totalChunks, 3);
   assert.ok(elapsedMs < 1500, `fail-fast 타임아웃이 지연되지 않아야 함 (elapsed=${elapsedMs}ms)`);
   assert.equal(progressEvents.length, 1);
   assert.equal(progressEvents[0].currentChunk, 1);
@@ -3205,4 +3213,204 @@ test('v1.3.5 regression 1: gimmick translation skips resolved Korean & complete 
   assert.equal(partialLlmRes.usedLlm, true);
   assert.equal(partialLlmRes.displayLabels.p1, '별빛 오라');
   assert.equal(partialLlmRes.displayLabels.p2, '달빛 망토');
+});
+
+test('v1.3.6 regression 1: numbered line parsing, 6~8 small batching, partial chunk success preservation, unclosed <think> line recovery, toast guardrails, and overlay color-scheme normal', async () => {
+  // 1) Line-based `번호=번역` and `번호: 번역` parsing (both standalone and with indexToKey)
+  const directLines = tryParseLlmGimmickPayload('1=신비한 별빛\n2: 성간 헤일로\n- 3) "달빛 망토"\n4=神秘 -> 신비한 기운');
+  assert.ok(directLines);
+  assert.equal(directLines.labels['1'], '신비한 별빛');
+  assert.equal(directLines.labels['2'], '성간 헤일로');
+  assert.equal(directLines.labels['3'], '달빛 망토');
+  assert.equal(directLines.labels['4'], '신비한 기운');
+
+  const idxMap = new Map([
+    ['1', 'act-a'],
+    ['2', 'act-b'],
+  ]);
+  const allowed = new Set(['act-a', 'act-b']);
+  const unclosedThinkWithLines = tryParseLlmGimmickPayload(
+    '<think>빠르게 번역합니다...\n1=푸른 별빛\n2=분홍 리본',
+    allowed,
+    idxMap
+  );
+  assert.ok(unclosedThinkWithLines);
+  assert.equal(unclosedThinkWithLines.labels['act-a'], '푸른 별빛');
+  assert.equal(unclosedThinkWithLines.labels['act-b'], '분홍 리본');
+
+  // Numbered reasoning bullets inside unclosed <think> without `=` must NOT false-match as translations
+  const unclosedThinkNumberedProse = tryParseLlmGimmickPayload(
+    '<think>1. 먼저 첫 번째 단어를 분석합니다.\n2. 두 번째 단어를 살펴봅니다.',
+    allowed,
+    idxMap
+  );
+  assert.equal(unclosedThinkNumberedProse, null);
+
+  // 2) Small-batch split (default 7 items/chunk), realistic 1st vs subsequent timeoutMs, and partial chunk success preservation
+  const batchItems = [
+    { id: 'c1', raw: 'AuroraSmileV1' },
+    { id: 'c2', raw: 'VelvetBlushV1' },
+    { id: 'c3', raw: 'PhantomCryV1' },
+    { id: 'c4', raw: 'CrimsonPoutV1' },
+    { id: 'c5', raw: 'StarShockV1' },
+    { id: 'c6', raw: 'NebulaRibbonV1' },
+    { id: 'c7', raw: 'CometHaloV1' },
+    // Chunk 2 (items 8..14)
+    { id: 'c8', raw: 'LunarCapeV2' },
+    { id: 'c9', raw: 'SolarWandV2' },
+    { id: 'c10', raw: 'VoidCrownV2' },
+    { id: 'c11', raw: 'PrismMaskV2' },
+    { id: 'c12', raw: 'MirageBellV2' },
+    { id: 'c13', raw: 'FrostScarfV2' },
+    { id: 'c14', raw: 'EmberWingV2' },
+    // Chunk 3 (items 15..18 — will timeout and fall back to offline while preserving chunk 1 & 2 LLM results + existing labels!)
+    { id: 'c15', raw: 'CustomKeyTxtProp' },
+    { id: 'c16', raw: 'AstralGlassesX' },
+    { id: 'c17', raw: 'UnknownMysticX' },
+    { id: 'c18', raw: 'UnknownMysticY' },
+  ];
+  const batchActions = batchItems.map((b) => ({
+    id: b.id,
+    label: b.raw,
+    originalLabel: b.raw,
+    category: 'expression',
+    controlType: 'toggle',
+    source: 'expression',
+    expressionName: b.raw,
+  }));
+  const batchExprs = batchItems.map((b) => ({ name: b.raw, file: `${b.raw}.exp3.json` }));
+
+  const capturedChunkMeta = [];
+  const partialRes = await translatePackGimmickLabels({
+    quickActions: batchActions,
+    expressions: batchExprs,
+    existingLabels: {
+      // Non-Korean meaningful existing label on chunk 3 item (must NOT be overwritten by raw code on timeout!)
+      c15: 'Special KeyTxt Badge',
+    },
+    firstChunkTimeoutMs: 50_000,
+    chunkTimeoutMs: 90,
+    llmChatFn: async (req) => {
+      const idx = capturedChunkMeta.length;
+      const lines = req.messages[0].content.split('\n');
+      capturedChunkMeta.push({
+        lineCount: lines.length,
+        timeoutMs: req.timeoutMs,
+        maxTokens: req.maxTokens,
+        system: req.system,
+      });
+      if (idx === 0) {
+        return {
+          text: [
+            '1=활짝 웃기',
+            '2=볼 붉히기',
+            '3=눈물 글썽',
+            '4=화남 표정',
+            '5=깜짝 놀람',
+            '6=성운 리본',
+            '7=혜성 헤일로',
+          ].join('\n'),
+        };
+      }
+      if (idx === 1) {
+        return {
+          text: [
+            '1=달빛 망토',
+            '2=태양 지팡이',
+            '3=공허 왕관',
+            '4=프리즘 가면',
+            '5=신기루 방울',
+            '6=서리 목도리',
+            '7=불씨 날개',
+          ].join('\n'),
+        };
+      }
+      // Chunk 3 times out at 90ms
+      return new Promise(() => {});
+    },
+  });
+
+  // Verify default 7-item small batches, distinct 1st vs subsequent timeoutMs, lightweight prompt (no moods JSON demand)
+  assert.equal(capturedChunkMeta.length, 3);
+  assert.equal(capturedChunkMeta[0].lineCount, 7);
+  assert.equal(capturedChunkMeta[1].lineCount, 7);
+  assert.equal(capturedChunkMeta[2].lineCount, 4);
+  assert.equal(capturedChunkMeta[0].timeoutMs, 50_000);
+  assert.equal(capturedChunkMeta[1].timeoutMs, 90);
+  assert.equal(capturedChunkMeta[0].system.includes('moods'), false);
+  assert.ok(capturedChunkMeta[0].maxTokens <= 256);
+
+  // Verify partial success preserved all 14 LLM labels from chunks 1 & 2, protected existing label on c15, and inferred 6 moods!
+  assert.equal(partialRes.usedLlm, true);
+  assert.equal(partialRes.completedChunks, 2);
+  assert.equal(partialRes.totalChunks, 3);
+  assert.equal(partialRes.llmTranslatedCount, 14);
+  assert.equal(partialRes.offlineFallbackCount, 3);
+  assert.equal(partialRes.fallbackReason, 'timeout');
+  assert.equal(partialRes.displayLabels.c1, '활짝 웃기');
+  assert.equal(partialRes.displayLabels.c8, '달빛 망토');
+  assert.equal(partialRes.displayLabels.c14, '불씨 날개');
+  assert.equal(partialRes.displayLabels.c15, 'Special KeyTxt Badge');
+  // Post-pass 6-mood inference runs across the full translated Korean corpus
+  assert.equal(partialRes.moodBindings.happy?.expressionName, 'AuroraSmileV1');
+  assert.equal(partialRes.moodBindings.shy?.expressionName, 'VelvetBlushV1');
+  assert.equal(partialRes.moodBindings.sad?.expressionName, 'PhantomCryV1');
+  assert.equal(partialRes.moodBindings.angry?.expressionName, 'CrimsonPoutV1');
+  assert.equal(partialRes.moodBindings.surprised?.expressionName, 'StarShockV1');
+
+  // 3) Toast formatter differentiates full success, partial success, timeout fallback, parse error, unavailable, cancel without forbidden terms or parentheses
+  const forbiddenRe = /(본체|내장|분리\s*모듈|백엔드|프론트엔드|OTA|카트리지|슬롯|훅|무료|0크레딧|[()（）])/;
+  const partialToast = formatGimmickTranslationToast(partialRes, 5);
+  assert.equal(partialToast.tone, 'warning');
+  assert.ok(partialToast.message.includes('14개'));
+  assert.ok(partialToast.message.includes('3개'));
+  assert.equal(forbiddenRe.test(partialToast.message), false);
+
+  const fullToast = formatGimmickTranslationToast(
+    { ...partialRes, completedChunks: 3, fallbackReason: undefined, offlineFallbackCount: 0 },
+    5
+  );
+  assert.equal(fullToast.tone, 'success');
+  assert.ok(fullToast.message.includes('14개'));
+  assert.equal(forbiddenRe.test(fullToast.message), false);
+
+  const parseErrToast = formatGimmickTranslationToast(
+    {
+      ...partialRes,
+      usedLlm: false,
+      completedChunks: 0,
+      llmTranslatedCount: 0,
+      offlineFallbackCount: 18,
+      translatedCount: 10,
+      fallbackReason: 'parse_error',
+    },
+    3
+  );
+  assert.equal(parseErrToast.tone, 'warning');
+  assert.ok(parseErrToast.message.includes('형식'));
+  assert.equal(forbiddenRe.test(parseErrToast.message), false);
+
+  const cancelPartialToast = formatGimmickTranslationToast(
+    { ...partialRes, aborted: true, fallbackReason: 'aborted' },
+    5
+  );
+  assert.equal(cancelPartialToast.tone, 'warning');
+  assert.ok(cancelPartialToast.message.includes('취소'));
+  assert.ok(cancelPartialToast.message.includes('14개'));
+  assert.equal(forbiddenRe.test(cancelPartialToast.message), false);
+
+  // 4) Overlay CSS declares color-scheme: normal !important so Chromium never paints an opaque canvas behind dark-theme iframe
+  const stylesCss = fs.readFileSync(path.join(rootDir, 'src', 'styles.css'), 'utf8');
+  const overlayRuleMatch = stylesCss.match(
+    /html\[data-companion-overlay="true"\][\s\S]*?\{([\s\S]*?)\}/
+  );
+  assert.ok(overlayRuleMatch, 'overlay CSS rule must exist in styles.css');
+  assert.ok(
+    /color-scheme\s*:\s*normal\s*!important/i.test(overlayRuleMatch[1]),
+    'overlay CSS rule must force color-scheme: normal !important'
+  );
+  assert.ok(
+    /background\s*:\s*transparent\s*!important/i.test(overlayRuleMatch[1]),
+    'overlay CSS rule must force background: transparent !important'
+  );
 });
