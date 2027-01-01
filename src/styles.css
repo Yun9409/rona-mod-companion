@@ -192,7 +192,20 @@
   --stage-backdrop-scrim: rgba(9, 4, 18, 0.72);
 }
 
-html,
+html {
+  height: 100%;
+  margin: 0;
+  background-color: var(--kora-bg);
+  color: var(--kora-text);
+  font-family: var(--font-sans);
+  font-size: 16px;
+  line-height: 1.5;
+  letter-spacing: 0;
+  word-break: keep-all;
+  overflow-wrap: break-word;
+  -webkit-tap-highlight-color: transparent;
+}
+
 body,
 #root {
   height: 100%;

@@ -3,6 +3,7 @@ import {
   History,
   Layers,
   MessageSquare,
+  Minimize2,
   PanelBottom,
   Settings,
   Users,
@@ -17,7 +18,11 @@ import { StageCanvas } from './components/StageCanvas.tsx';
 import { StageSettingsModal } from './components/StageSettingsModal.tsx';
 import { getCompanionStorage } from './services/companionStorage.ts';
 import {
+  DEFAULT_IDLE_OUTREACH_COOLDOWN_MS,
+  evaluateIdleOutreachGuard,
   runCompanionDialogueTurn,
+  runIdleOutreachTurn,
+  selectOutreachMemorySnippets,
   splitDialogueIntoQueue,
 } from './services/dialogueEngine.ts';
 import {
@@ -112,10 +117,26 @@ export const App: React.FC = () => {
   const [pendingConfirm, setPendingConfirm] = useState<PendingConfirmState | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
   const [bannerToast, setBannerToast] = useState<{ text: string; tone: 'info' | 'success' | 'warning' | 'error' } | null>(null);
+  const [isInputFocused, setIsInputFocused] = useState(false);
+  const [isDocumentHidden, setIsDocumentHidden] = useState(
+    () => typeof document !== 'undefined' && document.visibilityState === 'hidden'
+  );
 
   const abortControllerRef = useRef<AbortController | null>(null);
+  const outreachAbortRef = useRef<AbortController | null>(null);
   const activeRequestIdRef = useRef<string | undefined>(undefined);
   const toastTimerRef = useRef<number | null>(null);
+  const idleElapsedMsRef = useRef<number>(0);
+  const lastIdleTickAtRef = useRef<number>(Date.now());
+  const lastOutreachAtRef = useRef<number>(0);
+  const outreachFiredInIdleRef = useRef<boolean>(false);
+  const outreachInFlightRef = useRef<boolean>(false);
+
+  const markUserActivity = useCallback(() => {
+    idleElapsedMsRef.current = 0;
+    lastIdleTickAtRef.current = Date.now();
+    outreachFiredInIdleRef.current = false;
+  }, []);
 
   const showToast = useCallback((message: string, tone: 'info' | 'success' | 'warning' | 'error' = 'info') => {
     if (window.rona?.ui?.toast) {
@@ -223,11 +244,23 @@ export const App: React.FC = () => {
 
     return () => {
       unsubTheme?.();
+      outreachAbortRef.current?.abort();
       if (toastTimerRef.current !== null) {
         window.clearTimeout(toastTimerRef.current);
       }
     };
   }, [syncThemeFromHost, storage, refreshStorageData, refreshHostCharacters, refreshLlmStatus]);
+
+  // Track document visibility so idle outreach timer auto-pauses in background
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const handleVisibilityChange = () => {
+      setIsDocumentHidden(document.visibilityState === 'hidden');
+      lastIdleTickAtRef.current = Date.now();
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
+  }, []);
 
   const allCharacters = useMemo(
     () => [...localCharacters, ...hostCharacters],
@@ -350,6 +383,9 @@ export const App: React.FC = () => {
       const cleaned = promptText.trim();
       if (!cleaned || isGenerating) return;
 
+      markUserActivity();
+      outreachAbortRef.current?.abort();
+      outreachAbortRef.current = null;
       setIsGenerating(true);
       setLastError(null);
       setStreamingText('');
@@ -465,8 +501,200 @@ export const App: React.FC = () => {
       availableMoods,
       refreshLlmStatus,
       showToast,
+      markUserActivity,
     ]
   );
+
+  const hasOpenModal =
+    characterDrawerOpen ||
+    avatarModalOpen ||
+    settingsModalOpen ||
+    chatLogOpen ||
+    Boolean(pendingConfirm);
+
+  const isComposingInput = isInputFocused || inputValue.trim().length > 0;
+
+  const executeIdleOutreach = useCallback(async () => {
+    if (outreachInFlightRef.current || isGenerating) return;
+    if (typeof window === 'undefined' || !window.rona?.llm) return;
+
+    const targetCharacter = activeCharacter;
+    const historySnapshot = messages;
+    outreachInFlightRef.current = true;
+    const controller = new AbortController();
+    outreachAbortRef.current = controller;
+
+    try {
+      let memorySnippets: string[] = [];
+      if (settings.idleOutreachUseMemories && window.rona?.memories) {
+        const charKey = targetCharacter.hostCharacterId || targetCharacter.id;
+        const recentTopic =
+          [...historySnapshot]
+            .reverse()
+            .find((m) => m.text.trim())
+            ?.text.slice(0, 80) || targetCharacter.name;
+        try {
+          const hits = await window.rona.memories.search(recentTopic, {
+            charId: charKey,
+            maxHits: 3,
+          });
+          if (Array.isArray(hits) && hits.length > 0) {
+            memorySnippets = selectOutreachMemorySnippets(hits, charKey, 3);
+          }
+        } catch {
+          // Ignore memory search error and try recent list fallback
+        }
+        if (memorySnippets.length < 3 && typeof window.rona.memories.list === 'function') {
+          try {
+            const listed = await window.rona.memories.list({ limit: 8 });
+            if (Array.isArray(listed) && listed.length > 0) {
+              const fallbackSnippets = selectOutreachMemorySnippets(listed, charKey, 3);
+              for (const snippet of fallbackSnippets) {
+                if (!memorySnippets.includes(snippet)) {
+                  memorySnippets.push(snippet);
+                  if (memorySnippets.length >= 3) break;
+                }
+              }
+            }
+          } catch {
+            // Ignore memory list fallback error
+          }
+        }
+      }
+
+      if (controller.signal.aborted) return;
+
+      const result = await runIdleOutreachTurn({
+        character: targetCharacter,
+        history: historySnapshot,
+        idleMinutes: settings.idleOutreachIntervalMinutes,
+        availableMoods,
+        showInnerThought: settings.showInnerThought,
+        memorySnippets,
+        runtime: settings.llmRuntime,
+        temperature: settings.temperature,
+        maxTokens: settings.maxTokens,
+        signal: controller.signal,
+      });
+
+      if (controller.signal.aborted) return;
+
+      const assistantMsg: DialogueMessage = {
+        id: `msg-idle-${Date.now().toString(36)}`,
+        role: 'assistant',
+        text: result.parsed.text,
+        mood: result.parsed.mood,
+        innerThought: result.parsed.innerThought,
+        segments: result.parsed.segments,
+        createdAt: new Date().toISOString(),
+        model: result.model,
+        runtime: result.runtime,
+      };
+
+      setMessages((prev) => {
+        const nextHistory = [...prev, assistantMsg];
+        void storage.saveChatHistory(targetCharacter.id, nextHistory);
+        return nextHistory;
+      });
+      setCurrentMood(result.parsed.mood);
+      setDialogueQueue(result.parsed.segments);
+      setQueueIndex(0);
+      setActiveInnerThought(result.parsed.innerThought);
+      void refreshLlmStatus();
+    } catch {
+      // Idle outreach fails quietly without disrupting stage conversation
+    } finally {
+      if (outreachAbortRef.current === controller) {
+        outreachAbortRef.current = null;
+      }
+      outreachInFlightRef.current = false;
+    }
+  }, [
+    isGenerating,
+    activeCharacter,
+    messages,
+    settings.idleOutreachUseMemories,
+    settings.idleOutreachIntervalMinutes,
+    settings.showInnerThought,
+    settings.llmRuntime,
+    settings.temperature,
+    settings.maxTokens,
+    availableMoods,
+    storage,
+    refreshLlmStatus,
+  ]);
+
+  // Reset idle outreach progress on character change or interval setting toggle
+  useEffect(() => {
+    markUserActivity();
+  }, [
+    activeCharacter.id,
+    settings.idleOutreachEnabled,
+    settings.idleOutreachIntervalMinutes,
+    markUserActivity,
+  ]);
+
+  // Pause-aware idle outreach timer
+  useEffect(() => {
+    if (!settings.idleOutreachEnabled) {
+      idleElapsedMsRef.current = 0;
+      return;
+    }
+
+    const intervalMs = settings.idleOutreachIntervalMinutes * 60 * 1000;
+    const cooldownMs = Math.max(intervalMs, DEFAULT_IDLE_OUTREACH_COOLDOWN_MS);
+    lastIdleTickAtRef.current = Date.now();
+
+    const timer = window.setInterval(() => {
+      const now = Date.now();
+      const deltaMs = Math.max(0, Math.min(now - lastIdleTickAtRef.current, 10_000));
+      lastIdleTickAtRef.current = now;
+
+      const guard = evaluateIdleOutreachGuard({
+        enabled: settings.idleOutreachEnabled,
+        isDocumentHidden,
+        isGenerating: isGenerating || outreachInFlightRef.current,
+        isComposingInput,
+        hasOpenModal,
+        nowMs: now,
+        lastOutreachAtMs: lastOutreachAtRef.current,
+        cooldownMs,
+        quietHoursEnabled: settings.quietHoursEnabled,
+        quietHoursStartHour: settings.quietHoursStartHour,
+        quietHoursEndHour: settings.quietHoursEndHour,
+      });
+
+      if (guard.shouldPauseTimer) {
+        return;
+      }
+
+      idleElapsedMsRef.current += deltaMs;
+
+      if (
+        idleElapsedMsRef.current >= intervalMs &&
+        guard.canTriggerNow &&
+        !outreachFiredInIdleRef.current
+      ) {
+        outreachFiredInIdleRef.current = true;
+        idleElapsedMsRef.current = 0;
+        lastOutreachAtRef.current = now;
+        void executeIdleOutreach();
+      }
+    }, 1000);
+
+    return () => window.clearInterval(timer);
+  }, [
+    settings.idleOutreachEnabled,
+    settings.idleOutreachIntervalMinutes,
+    settings.quietHoursEnabled,
+    settings.quietHoursStartHour,
+    settings.quietHoursEndHour,
+    isDocumentHidden,
+    isGenerating,
+    isComposingInput,
+    hasOpenModal,
+    executeIdleOutreach,
+  ]);
 
   const handleAbort = useCallback(() => {
     abortControllerRef.current?.abort();
@@ -496,88 +724,104 @@ export const App: React.FC = () => {
 
   return (
     <div className="flex h-full flex-col overflow-hidden">
-      {/* Fixed 53px Top Header */}
-      <header
-        className="flex h-[53px] shrink-0 items-center justify-between gap-2 border-b px-2.5 sm:px-3.5"
-        style={{
-          backgroundColor: 'var(--kora-header)',
-          borderColor: 'var(--kora-border)',
-        }}
-      >
-        <div className="flex min-w-0 items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setCharacterDrawerOpen(true)}
-            className="touch-target rounded-xl kora-btn-glass"
-            aria-label="캐릭터 선택 열기"
-            title="캐릭터 선택"
-          >
-            <Users className="h-5 w-5" />
-          </button>
-          <div className="min-w-0">
-            <h1 className="truncate text-[15px] font-bold leading-tight" style={{ color: 'var(--kora-text)' }}>
-              {activeCharacter.name}
-            </h1>
-            <p className="truncate text-xs leading-tight" style={{ color: 'var(--kora-text-muted)' }}>
-              {activeAvatarPack ? activeAvatarPack.name : '아바타 미연결'}
-            </p>
+      {/* Fixed 53px Top Header (hidden in Compact View) */}
+      {!settings.compactMode && (
+        <header
+          className="flex h-[53px] shrink-0 items-center justify-between gap-1.5 border-b px-2.5 sm:px-3.5"
+          style={{
+            backgroundColor: 'var(--kora-header)',
+            borderColor: 'var(--kora-border)',
+          }}
+        >
+          <div className="flex min-w-0 items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setCharacterDrawerOpen(true)}
+              className="touch-target rounded-xl kora-btn-glass"
+              aria-label="캐릭터 선택 열기"
+              title="캐릭터 선택"
+            >
+              <Users className="h-5 w-5" />
+            </button>
+            <div className="min-w-0">
+              <h1 className="truncate text-[15px] font-bold leading-tight" style={{ color: 'var(--kora-text)' }}>
+                {activeCharacter.name}
+              </h1>
+              <p className="truncate text-xs leading-tight" style={{ color: 'var(--kora-text-muted)' }}>
+                {activeAvatarPack ? activeAvatarPack.name : '아바타 미연결'}
+              </p>
+            </div>
           </div>
-        </div>
 
-        <nav aria-label="스테이지 도구" className="flex shrink-0 items-center justify-evenly gap-1.5">
-          <button
-            type="button"
-            onClick={() =>
-              handleUpdateSettings({
-                displayMode: settings.displayMode === 'bubble' ? 'visual-novel' : 'bubble',
-              })
-            }
-            className="touch-target rounded-xl kora-btn-glass"
-            aria-label={settings.displayMode === 'bubble' ? '하단 대사창 모드로 전환' : '말풍선 모드로 전환'}
-            title={settings.displayMode === 'bubble' ? '하단 대사창 모드로 전환' : '말풍선 모드로 전환'}
-          >
-            {settings.displayMode === 'bubble' ? (
-              <PanelBottom className="h-5 w-5" />
-            ) : (
-              <MessageSquare className="h-5 w-5" />
-            )}
-          </button>
+          <nav aria-label="스테이지 도구" className="flex shrink-0 items-center justify-evenly gap-1">
+            <button
+              type="button"
+              onClick={() =>
+                handleUpdateSettings({
+                  displayMode: settings.displayMode === 'bubble' ? 'visual-novel' : 'bubble',
+                })
+              }
+              className="touch-target rounded-xl kora-btn-glass"
+              aria-label={settings.displayMode === 'bubble' ? '하단 대사창 모드로 전환' : '말풍선 모드로 전환'}
+              title={settings.displayMode === 'bubble' ? '하단 대사창 모드로 전환' : '말풍선 모드로 전환'}
+            >
+              {settings.displayMode === 'bubble' ? (
+                <PanelBottom className="h-5 w-5" />
+              ) : (
+                <MessageSquare className="h-5 w-5" />
+              )}
+            </button>
 
-          <button
-            type="button"
-            onClick={() => setChatLogOpen(true)}
-            className="touch-target rounded-xl kora-btn-glass"
-            aria-label="이전 대화 기록 열기"
-            title="이전 대화 기록"
-          >
-            <History className="h-5 w-5" />
-          </button>
+            <button
+              type="button"
+              onClick={() => handleUpdateSettings({ compactMode: true })}
+              className="touch-target rounded-xl kora-btn-glass"
+              aria-label="컴팩트 보기로 전환"
+              title="컴팩트 보기"
+            >
+              <Minimize2 className="h-5 w-5" />
+            </button>
 
-          <button
-            type="button"
-            onClick={() => setAvatarModalOpen(true)}
-            className="touch-target rounded-xl kora-btn-glass"
-            aria-label="아바타 관리 열기"
-            title="아바타 관리"
-          >
-            <Layers className="h-5 w-5" />
-          </button>
+            <button
+              type="button"
+              onClick={() => setChatLogOpen(true)}
+              className="touch-target rounded-xl kora-btn-glass"
+              aria-label="이전 대화 기록 열기"
+              title="이전 대화 기록"
+            >
+              <History className="h-5 w-5" />
+            </button>
 
-          <button
-            type="button"
-            onClick={() => setSettingsModalOpen(true)}
-            className="touch-target rounded-xl kora-btn-glass"
-            aria-label="스테이지 설정 열기"
-            title="스테이지 설정"
-          >
-            <Settings className="h-5 w-5" />
-          </button>
-        </nav>
-      </header>
+            <button
+              type="button"
+              onClick={() => setAvatarModalOpen(true)}
+              className="touch-target rounded-xl kora-btn-glass"
+              aria-label="아바타 관리 열기"
+              title="아바타 관리"
+            >
+              <Layers className="h-5 w-5" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setSettingsModalOpen(true)}
+              className="touch-target rounded-xl kora-btn-glass"
+              aria-label="스테이지 설정 열기"
+              title="스테이지 설정"
+            >
+              <Settings className="h-5 w-5" />
+            </button>
+          </nav>
+        </header>
+      )}
 
       {/* Inline Toast Feedback */}
       {bannerToast && (
-        <div className="pointer-events-none fixed inset-x-0 top-[61px] z-50 flex justify-center px-3">
+        <div
+          className={`pointer-events-none fixed inset-x-0 z-50 flex justify-center px-3 ${
+            settings.compactMode ? 'top-3' : 'top-[61px]'
+          }`}
+        >
           <div
             className="kora-glass-modal rounded-xl px-4 py-2 text-xs font-semibold"
             style={{
@@ -602,6 +846,7 @@ export const App: React.FC = () => {
         avatarPack={activeAvatarPack}
         cubismCoreVersion={cubismCoreVersion}
         settings={settings}
+        compactMode={settings.compactMode}
         currentMood={currentMood}
         dialogueQueue={dialogueQueue}
         queueIndex={queueIndex}
@@ -611,26 +856,35 @@ export const App: React.FC = () => {
         onAdvanceQueue={() =>
           setQueueIndex((idx) => Math.min(idx + 1, Math.max(0, dialogueQueue.length - 1)))
         }
+        onExitCompactMode={() => handleUpdateSettings({ compactMode: false })}
+        onUserInteraction={markUserActivity}
+        onRestoreBaseMood={() => setCurrentMood('neutral')}
         onOpenAvatarRegistry={() => setAvatarModalOpen(true)}
         onOpenSettings={() => setSettingsModalOpen(true)}
       />
 
-      {/* Dialogue Input Bar */}
-      <DialogueInputBar
-        value={inputValue}
-        onChange={setInputValue}
-        onSubmit={() => void executeDialogueTurn(inputValue, false)}
-        onAbort={handleAbort}
-        onRetryLast={handleRetryLast}
-        onRefreshStatus={() => void refreshLlmStatus()}
-        onRuntimeChange={(runtime: CompanionLlmRuntime) => handleUpdateSettings({ llmRuntime: runtime })}
-        runtime={settings.llmRuntime}
-        memorySearchEnabled={settings.memorySearchEnabled}
-        llmStatus={llmStatus}
-        isGenerating={isGenerating}
-        lastError={lastError}
-        canRetry={Boolean(lastFailedInput)}
-      />
+      {/* Dialogue Input Bar (hidden in Compact View) */}
+      {!settings.compactMode && (
+        <DialogueInputBar
+          value={inputValue}
+          onChange={(nextVal) => {
+            setInputValue(nextVal);
+            markUserActivity();
+          }}
+          onFocusChange={setIsInputFocused}
+          onSubmit={() => void executeDialogueTurn(inputValue, false)}
+          onAbort={handleAbort}
+          onRetryLast={handleRetryLast}
+          onRefreshStatus={() => void refreshLlmStatus()}
+          onRuntimeChange={(runtime: CompanionLlmRuntime) => handleUpdateSettings({ llmRuntime: runtime })}
+          runtime={settings.llmRuntime}
+          memorySearchEnabled={settings.memorySearchEnabled}
+          llmStatus={llmStatus}
+          isGenerating={isGenerating}
+          lastError={lastError}
+          canRetry={Boolean(lastFailedInput)}
+        />
+      )}
 
       {/* Modals & Drawers */}
       <CharacterDrawer

@@ -1,4 +1,5 @@
 import type { Live2dMoodBinding, Live2dPackMetadata } from '../types/companion.ts';
+import type { AvatarTouchZone, TouchReactionMood } from './avatarAdapter.ts';
 
 interface CubismCoreParameters {
   count: number;
@@ -301,6 +302,12 @@ export class Live2dWebglRenderer {
   private nextIdleEyeAt = 0;
   private idleTargetX = 0;
   private idleTargetY = 0;
+  private interactionPulse: {
+    zone: AvatarTouchZone;
+    mood: TouchReactionMood;
+    startedAt: number;
+    durationMs: number;
+  } | null = null;
 
   private powerSave30Fps = true;
   private maxDpr = 1.5;
@@ -632,6 +639,33 @@ export class Live2dWebglRenderer {
       this.setParamSafe('ParamMouthOpenY', mouthOpen, 'set');
     }
 
+    // Touch interaction procedural micro-motion pulse
+    if (this.interactionPulse) {
+      const elapsed = now - this.interactionPulse.startedAt;
+      if (elapsed >= this.interactionPulse.durationMs) {
+        this.interactionPulse = null;
+      } else {
+        const progress = Math.max(0, Math.min(1, elapsed / this.interactionPulse.durationMs));
+        const env = Math.sin(progress * Math.PI);
+        if (this.interactionPulse.zone === 'head') {
+          this.setParamSafe('ParamAngleY', -8 * env, 'add');
+          this.setParamSafe('ParamAngleZ', Math.sin(progress * Math.PI * 2) * 7, 'add');
+          this.setParamSafe('ParamEyeLSmile', 0.65 * env, 'add');
+          this.setParamSafe('ParamEyeRSmile', 0.65 * env, 'add');
+          this.setParamSafe('ParamCheek', 0.4 * env, 'add');
+        } else if (this.interactionPulse.zone === 'center') {
+          this.setParamSafe('ParamAngleZ', 9 * env, 'add');
+          this.setParamSafe('ParamAngleX', -6 * env, 'add');
+          this.setParamSafe('ParamBodyAngleX', -4 * env, 'add');
+          this.setParamSafe('ParamCheek', 0.85 * env, 'add');
+        } else {
+          this.setParamSafe('ParamAngleY', 11 * env, 'add');
+          this.setParamSafe('ParamBodyAngleY', 5 * env, 'add');
+          this.setParamSafe('ParamMouthOpenY', Math.max(this.lipSyncLevel, 0.35 * env), 'set');
+        }
+      }
+    }
+
     this.model.update();
   }
 
@@ -772,6 +806,9 @@ export class Live2dWebglRenderer {
 
   setAutoBlink(enabled: boolean): void {
     this.autoBlink = enabled;
+    if (!enabled) {
+      this.blinkPhaseStart = 0;
+    }
   }
 
   setLookAt(x: number, y: number): void {
@@ -781,6 +818,19 @@ export class Live2dWebglRenderer {
 
   setIdleEyeMovement(enabled: boolean): void {
     this.idleEyeMovement = enabled;
+    if (!enabled) {
+      this.idleTargetX = 0;
+      this.idleTargetY = 0;
+    }
+  }
+
+  triggerInteractionPulse(zone: AvatarTouchZone, mood: TouchReactionMood): void {
+    this.interactionPulse = {
+      zone,
+      mood,
+      startedAt: performance.now(),
+      durationMs: 720,
+    };
   }
 
   updateRenderOptions(opts: { powerSave30Fps?: boolean; maxDpr?: number }): void {

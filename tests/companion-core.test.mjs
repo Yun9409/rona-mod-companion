@@ -16,10 +16,21 @@ import {
   parseLive2dZipBytes,
 } from '../src/avatars/live2dPackParser.ts';
 import {
+  buildIdleOutreachPrompt,
+  evaluateIdleOutreachGuard,
+  isWithinQuietHours,
   parseCompanionResponse,
+  selectOutreachMemorySnippets,
   splitDialogueIntoQueue,
 } from '../src/services/dialogueEngine.ts';
-import { getAvatarTypeSupportInfo } from '../src/avatars/avatarAdapter.ts';
+import {
+  DEFAULT_TOUCH_COOLDOWN_MS,
+  computeTypingLipSyncLevel,
+  evaluateAvatarTouchInteraction,
+  getAvatarTypeSupportInfo,
+  resolveAvatarTouchZone,
+} from '../src/avatars/avatarAdapter.ts';
+import { DEFAULT_STAGE_SETTINGS } from '../src/types/companion.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -232,13 +243,228 @@ test('dialogueEngine: parses JSON, inline mood tags, innerThought separation, an
   assert.equal(getAvatarTypeSupportInfo('vrm').supported, false);
 });
 
+test('avatarAdapter: touch zone mapping, temporary moods, cooldown guard, and lip-sync level', () => {
+  // Zone boundaries and clamping
+  assert.equal(resolveAvatarTouchZone(-0.2), 'head');
+  assert.equal(resolveAvatarTouchZone(0.18), 'head');
+  assert.equal(resolveAvatarTouchZone(0.35), 'head');
+  assert.equal(resolveAvatarTouchZone(0.5), 'center');
+  assert.equal(resolveAvatarTouchZone(0.71), 'center');
+  assert.equal(resolveAvatarTouchZone(0.72), 'lower');
+  assert.equal(resolveAvatarTouchZone(1.4), 'lower');
+  assert.equal(resolveAvatarTouchZone(Number.NaN), 'center');
+
+  // Disabled toggle rejects interaction
+  const disabledRes = evaluateAvatarTouchInteraction({
+    enabled: false,
+    relativeY: 0.2,
+    nowMs: 10_000,
+    lastTouchAtMs: 0,
+  });
+  assert.equal(disabledRes.allowed, false);
+  assert.equal(disabledRes.reaction, undefined);
+
+  // Head tap -> happy mood
+  const t0 = 10_000;
+  const headRes = evaluateAvatarTouchInteraction({
+    enabled: true,
+    relativeY: 0.2,
+    nowMs: t0,
+    lastTouchAtMs: 0,
+    reactionIndex: 0,
+  });
+  assert.equal(headRes.allowed, true);
+  assert.equal(headRes.reaction?.zone, 'head');
+  assert.equal(headRes.reaction?.mood, 'happy');
+  assert.ok((headRes.reaction?.line.length ?? 0) > 4);
+  assert.equal(headRes.nextLastTouchAt, t0);
+
+  // Rapid tap within cooldown is blocked
+  const blockedRes = evaluateAvatarTouchInteraction({
+    enabled: true,
+    relativeY: 0.5,
+    nowMs: t0 + 500,
+    lastTouchAtMs: headRes.nextLastTouchAt,
+    cooldownMs: DEFAULT_TOUCH_COOLDOWN_MS,
+  });
+  assert.equal(blockedRes.allowed, false);
+  assert.equal(blockedRes.remainingCooldownMs, DEFAULT_TOUCH_COOLDOWN_MS - 500);
+  assert.equal(blockedRes.nextLastTouchAt, t0);
+
+  // Center tap after cooldown -> shy mood
+  const t1 = t0 + DEFAULT_TOUCH_COOLDOWN_MS;
+  const centerRes = evaluateAvatarTouchInteraction({
+    enabled: true,
+    relativeY: 0.52,
+    nowMs: t1,
+    lastTouchAtMs: headRes.nextLastTouchAt,
+    cooldownMs: DEFAULT_TOUCH_COOLDOWN_MS,
+    reactionIndex: 1,
+  });
+  assert.equal(centerRes.allowed, true);
+  assert.equal(centerRes.reaction?.zone, 'center');
+  assert.equal(centerRes.reaction?.mood, 'shy');
+
+  // Lower tap after cooldown -> surprised mood
+  const t2 = t1 + DEFAULT_TOUCH_COOLDOWN_MS + 100;
+  const lowerRes = evaluateAvatarTouchInteraction({
+    enabled: true,
+    relativeY: 0.85,
+    nowMs: t2,
+    lastTouchAtMs: centerRes.nextLastTouchAt,
+    cooldownMs: DEFAULT_TOUCH_COOLDOWN_MS,
+    reactionIndex: 2,
+  });
+  assert.equal(lowerRes.allowed, true);
+  assert.equal(lowerRes.reaction?.zone, 'lower');
+  assert.equal(lowerRes.reaction?.mood, 'surprised');
+
+  // Lip-sync level modulation
+  assert.equal(computeTypingLipSyncLevel('안녕하세요!', 3, false), 0);
+  assert.equal(computeTypingLipSyncLevel('안녕하세요!', 6, true), 0.12);
+  const activeLevel = computeTypingLipSyncLevel('안녕하세요!', 2, true);
+  assert.ok(activeLevel >= 0.42 && activeLevel <= 0.88);
+});
+
+test('dialogueEngine: idle outreach pause conditions, quiet hours window, cooldown, and memory selection', () => {
+  // Default safety invariant: idle outreach starts OFF
+  assert.equal(DEFAULT_STAGE_SETTINGS.idleOutreachEnabled, false);
+  assert.equal(DEFAULT_STAGE_SETTINGS.touchReactionEnabled, true);
+  assert.equal(DEFAULT_STAGE_SETTINGS.compactMode, false);
+
+  // Overnight quiet hours (23:00 ~ 07:00)
+  assert.equal(isWithinQuietHours(22, 23, 7, true), false);
+  assert.equal(isWithinQuietHours(23, 23, 7, true), true);
+  assert.equal(isWithinQuietHours(0, 23, 7, true), true);
+  assert.equal(isWithinQuietHours(6, 23, 7, true), true);
+  assert.equal(isWithinQuietHours(7, 23, 7, true), false);
+
+  // Same-day quiet hours (13:00 ~ 17:00)
+  assert.equal(isWithinQuietHours(12, 13, 17, true), false);
+  assert.equal(isWithinQuietHours(13, 13, 17, true), true);
+  assert.equal(isWithinQuietHours(16, 13, 17, true), true);
+  assert.equal(isWithinQuietHours(17, 13, 17, true), false);
+
+  // Equal start/end or disabled flag -> never quiet
+  assert.equal(isWithinQuietHours(23, 23, 23, true), false);
+  assert.equal(isWithinQuietHours(1, 23, 7, false), false);
+
+  const daytimeMs = new Date(2027, 0, 1, 14, 30, 0).getTime();
+  const midnightMs = new Date(2027, 0, 1, 1, 15, 0).getTime();
+
+  const baseInput = {
+    enabled: true,
+    isDocumentHidden: false,
+    isGenerating: false,
+    isComposingInput: false,
+    hasOpenModal: false,
+    nowMs: daytimeMs,
+    lastOutreachAtMs: 0,
+    cooldownMs: 5 * 60 * 1000,
+    quietHoursEnabled: true,
+    quietHoursStartHour: 23,
+    quietHoursEndHour: 7,
+  };
+
+  // All pause conditions
+  assert.deepEqual(evaluateIdleOutreachGuard({ ...baseInput, enabled: false }), {
+    shouldPauseTimer: true,
+    canTriggerNow: false,
+    pauseReason: 'disabled',
+    remainingCooldownMs: 0,
+  });
+  assert.equal(
+    evaluateIdleOutreachGuard({ ...baseInput, isDocumentHidden: true }).pauseReason,
+    'hidden'
+  );
+  assert.equal(
+    evaluateIdleOutreachGuard({ ...baseInput, isDocumentHidden: true }).shouldPauseTimer,
+    true
+  );
+  assert.equal(
+    evaluateIdleOutreachGuard({ ...baseInput, isGenerating: true }).pauseReason,
+    'generating'
+  );
+  assert.equal(
+    evaluateIdleOutreachGuard({ ...baseInput, isComposingInput: true }).pauseReason,
+    'composing'
+  );
+  assert.equal(
+    evaluateIdleOutreachGuard({ ...baseInput, hasOpenModal: true }).pauseReason,
+    'modal-open'
+  );
+  assert.equal(
+    evaluateIdleOutreachGuard({ ...baseInput, nowMs: midnightMs }).pauseReason,
+    'quiet-hours'
+  );
+  assert.equal(
+    evaluateIdleOutreachGuard({ ...baseInput, nowMs: midnightMs }).shouldPauseTimer,
+    true
+  );
+
+  // Cooldown prevents consecutive triggers
+  const cooldownRes = evaluateIdleOutreachGuard({
+    ...baseInput,
+    lastOutreachAtMs: daytimeMs - 60_000,
+    cooldownMs: 300_000,
+  });
+  assert.equal(cooldownRes.shouldPauseTimer, false);
+  assert.equal(cooldownRes.canTriggerNow, false);
+  assert.equal(cooldownRes.pauseReason, 'cooldown');
+  assert.equal(cooldownRes.remainingCooldownMs, 240_000);
+
+  // Ready to trigger once clear
+  const readyRes = evaluateIdleOutreachGuard({
+    ...baseInput,
+    lastOutreachAtMs: daytimeMs - 301_000,
+    cooldownMs: 300_000,
+  });
+  assert.equal(readyRes.shouldPauseTimer, false);
+  assert.equal(readyRes.canTriggerNow, true);
+  assert.equal(readyRes.pauseReason, null);
+
+  // Memory prioritization & prompt building
+  const selectedMemories = selectOutreachMemorySnippets(
+    [
+      { primaryCharId: 'other-char', summary: '다른 캐릭터 기억', importance: 5 },
+      { primaryCharId: 'char-arona', summary: '비 오는 날 카페 약속', importance: 3, pinned: false },
+      { primaryCharId: 'char-arona', summary: '딸기 우유를 좋아함', importance: 2, pinned: true },
+      { summary: '공통 일상 메모', importance: 4 },
+    ],
+    'char-arona',
+    2
+  );
+  assert.deepEqual(selectedMemories, ['딸기 우유를 좋아함', '비 오는 날 카페 약속']);
+
+  const prompt = buildIdleOutreachPrompt({
+    character: {
+      id: 'char-arona',
+      source: 'local',
+      name: '아로나',
+      description: '',
+      personality: '',
+      scenario: '',
+      firstMessage: '',
+      tags: [],
+      createdAt: '',
+      updatedAt: '',
+    },
+    idleMinutes: 15,
+    memorySnippets: selectedMemories,
+    showInnerThought: true,
+  });
+  assert.ok(prompt.includes('아로나'));
+  assert.ok(prompt.includes('딸기 우유를 좋아함'));
+  assert.ok(prompt.includes('속마음'));
+});
+
 test('manifest.json: enforces 6 minimal permissions and excludes models permission', () => {
   const manifestPath = path.join(rootDir, 'manifest.json');
   const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
 
   assert.equal(manifest.schemaVersion, '1.0');
   assert.equal(manifest.id, 'rona-mod-companion');
-  assert.equal(manifest.version, '1.0.0');
+  assert.equal(manifest.version, '1.1.0');
   assert.equal(manifest.entry, 'index.html');
   assert.equal(manifest.mode, 'workspace-tile');
   assert.equal(manifest.repo, 'Yun9409/rona-mod-companion');

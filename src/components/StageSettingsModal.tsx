@@ -1,5 +1,6 @@
 import React, { useCallback, useRef } from 'react';
 import {
+  BellRing,
   CheckCircle2,
   Cpu,
   Eye,
@@ -12,11 +13,13 @@ import {
   X,
 } from 'lucide-react';
 import { getCompanionStorage } from '../services/companionStorage.ts';
+import { IDLE_OUTREACH_INTERVAL_OPTIONS } from '../services/dialogueEngine.ts';
 import {
   formatMegabytes,
   type CompanionLlmRuntime,
   type CompanionStageSettings,
   type CubismCoreMeta,
+  type IdleOutreachIntervalMinutes,
   type StorageUsageSummary,
 } from '../types/companion.ts';
 
@@ -46,6 +49,14 @@ const RUNTIME_CHOICES: ReadonlyArray<{ value: CompanionLlmRuntime; label: string
   { value: 'server', label: 'PC 서버' },
   { value: 'api', label: '원격 API' },
 ];
+
+const HOUR_CHOICES: ReadonlyArray<{ value: number; label: string }> = Array.from(
+  { length: 24 },
+  (_, hour) => ({
+    value: hour,
+    label: `${String(hour).padStart(2, '0')}:00`,
+  })
+);
 
 export const StageSettingsModal: React.FC<StageSettingsModalProps> = ({
   open,
@@ -165,6 +176,23 @@ export const StageSettingsModal: React.FC<StageSettingsModalProps> = ({
               <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border px-3.5 py-3" style={{ borderColor: 'var(--kora-border)' }}>
                 <div>
                   <p className="text-[14px] font-medium" style={{ color: 'var(--kora-text)' }}>
+                    컴팩트 보기
+                  </p>
+                  <p className="text-xs" style={{ color: 'var(--kora-text-muted)' }}>
+                    상단 바와 입력창을 숨기고 아바타와 최소 말풍선만 표시합니다.
+                  </p>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={settings.compactMode}
+                  onChange={(e) => onUpdateSettings({ compactMode: e.target.checked })}
+                  className="h-5 w-5 shrink-0"
+                />
+              </label>
+
+              <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border px-3.5 py-3" style={{ borderColor: 'var(--kora-border)' }}>
+                <div>
+                  <p className="text-[14px] font-medium" style={{ color: 'var(--kora-text)' }}>
                     속마음 보조 말풍선 표시
                   </p>
                   <p className="text-xs" style={{ color: 'var(--kora-text-muted)' }}>
@@ -205,14 +233,31 @@ export const StageSettingsModal: React.FC<StageSettingsModalProps> = ({
               </div>
             </section>
 
-            {/* Section 2: Liveliness & Performance */}
+            {/* Section 2: Liveliness, Touch Interaction & Performance */}
             <section className="kora-glass-card flex flex-col gap-3 rounded-2xl p-4">
               <div className="flex items-center gap-2">
                 <Eye className="h-4 w-4" style={{ color: 'var(--kora-accent-text)' }} />
                 <h3 className="text-[15px] font-semibold" style={{ color: 'var(--kora-text)' }}>
-                  아바타 생동감 · 절전
+                  아바타 생동감 · 상호작용 · 절전
                 </h3>
               </div>
+
+              <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5" style={{ borderColor: 'var(--kora-border)' }}>
+                <div>
+                  <p className="text-[14px]" style={{ color: 'var(--kora-text)' }}>
+                    아바타 터치 반응
+                  </p>
+                  <p className="text-xs" style={{ color: 'var(--kora-text-muted)' }}>
+                    아바타의 상단·중앙·하단을 탭하면 임시 표정과 짧은 반응을 보여줍니다.
+                  </p>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={settings.touchReactionEnabled}
+                  onChange={(e) => onUpdateSettings({ touchReactionEnabled: e.target.checked })}
+                  className="h-5 w-5 shrink-0"
+                />
+              </label>
 
               <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5" style={{ borderColor: 'var(--kora-border)' }}>
                 <span className="text-[14px]" style={{ color: 'var(--kora-text)' }}>
@@ -222,7 +267,7 @@ export const StageSettingsModal: React.FC<StageSettingsModalProps> = ({
                   type="checkbox"
                   checked={settings.autoBlink}
                   onChange={(e) => onUpdateSettings({ autoBlink: e.target.checked })}
-                  className="h-5 w-5"
+                  className="h-5 w-5 shrink-0"
                 />
               </label>
 
@@ -234,19 +279,41 @@ export const StageSettingsModal: React.FC<StageSettingsModalProps> = ({
                   type="checkbox"
                   checked={settings.idleEyeMovement}
                   onChange={(e) => onUpdateSettings({ idleEyeMovement: e.target.checked })}
-                  className="h-5 w-5"
+                  className="h-5 w-5 shrink-0"
                 />
               </label>
 
               <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5" style={{ borderColor: 'var(--kora-border)' }}>
-                <span className="text-[14px]" style={{ color: 'var(--kora-text)' }}>
-                  포인터 시선 추적
-                </span>
+                <div>
+                  <p className="text-[14px]" style={{ color: 'var(--kora-text)' }}>
+                    포인터 시선 추적
+                  </p>
+                  <p className="text-xs" style={{ color: 'var(--kora-text-muted)' }}>
+                    포인터 이동이나 드래그 방향을 따라 시선이 움직입니다.
+                  </p>
+                </div>
                 <input
                   type="checkbox"
                   checked={settings.pointerLookAt}
                   onChange={(e) => onUpdateSettings({ pointerLookAt: e.target.checked })}
-                  className="h-5 w-5"
+                  className="h-5 w-5 shrink-0"
+                />
+              </label>
+
+              <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5" style={{ borderColor: 'var(--kora-border)' }}>
+                <div>
+                  <p className="text-[14px]" style={{ color: 'var(--kora-text)' }}>
+                    대화 중 입모양 연동
+                  </p>
+                  <p className="text-xs" style={{ color: 'var(--kora-text-muted)' }}>
+                    대사가 출력되는 동안 아바타의 말하기 반응과 입모양을 연동합니다.
+                  </p>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={settings.lipSyncEnabled}
+                  onChange={(e) => onUpdateSettings({ lipSyncEnabled: e.target.checked })}
+                  className="h-5 w-5 shrink-0"
                 />
               </label>
 
@@ -263,7 +330,7 @@ export const StageSettingsModal: React.FC<StageSettingsModalProps> = ({
                   type="checkbox"
                   checked={settings.powerSave30Fps}
                   onChange={(e) => onUpdateSettings({ powerSave30Fps: e.target.checked })}
-                  className="h-5 w-5"
+                  className="h-5 w-5 shrink-0"
                 />
               </label>
 
@@ -291,6 +358,138 @@ export const StageSettingsModal: React.FC<StageSettingsModalProps> = ({
                   <span>2.00x 고선명</span>
                 </div>
               </div>
+            </section>
+
+            {/* Section 2.5: Idle Outreach */}
+            <section className="kora-glass-card flex flex-col gap-3 rounded-2xl p-4">
+              <div className="flex items-center gap-2">
+                <BellRing className="h-4 w-4" style={{ color: 'var(--kora-accent-text)' }} />
+                <h3 className="text-[15px] font-semibold" style={{ color: 'var(--kora-text)' }}>
+                  유휴 선톡
+                </h3>
+              </div>
+
+              <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5" style={{ borderColor: 'var(--kora-border)' }}>
+                <div>
+                  <p className="text-[14px] font-medium" style={{ color: 'var(--kora-text)' }}>
+                    유휴 선톡 사용
+                  </p>
+                  <p className="text-xs" style={{ color: 'var(--kora-text-muted)' }}>
+                    일정 시간 입력이 없으면 캐릭터가 먼저 짧은 인사를 건넵니다.
+                  </p>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={settings.idleOutreachEnabled}
+                  onChange={(e) => onUpdateSettings({ idleOutreachEnabled: e.target.checked })}
+                  className="h-5 w-5 shrink-0"
+                />
+              </label>
+
+              <div className="flex flex-col gap-1.5">
+                <span className="text-xs font-semibold" style={{ color: 'var(--kora-text-secondary)' }}>
+                  선톡 대기 간격
+                </span>
+                <div className="grid grid-cols-3 gap-2">
+                  {IDLE_OUTREACH_INTERVAL_OPTIONS.map((minutes) => {
+                    const active = settings.idleOutreachIntervalMinutes === minutes;
+                    return (
+                      <button
+                        key={minutes}
+                        type="button"
+                        onClick={() =>
+                          onUpdateSettings({
+                            idleOutreachIntervalMinutes: minutes as IdleOutreachIntervalMinutes,
+                          })
+                        }
+                        className={`rounded-xl px-3 text-[13px] tabular-nums ${
+                          active ? 'kora-btn-primary' : 'kora-btn-glass'
+                        }`}
+                      >
+                        {minutes}분
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5" style={{ borderColor: 'var(--kora-border)' }}>
+                <div>
+                  <p className="text-[14px]" style={{ color: 'var(--kora-text)' }}>
+                    방해 금지 시간대 사용
+                  </p>
+                  <p className="text-xs" style={{ color: 'var(--kora-text-muted)' }}>
+                    지정한 시간대에는 유휴 선톡이 자동으로 일시정지됩니다.
+                  </p>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={settings.quietHoursEnabled}
+                  onChange={(e) => onUpdateSettings({ quietHoursEnabled: e.target.checked })}
+                  className="h-5 w-5 shrink-0"
+                />
+              </label>
+
+              <div className="grid grid-cols-2 gap-2">
+                <label className="flex flex-col gap-1">
+                  <span className="text-xs font-semibold" style={{ color: 'var(--kora-text-secondary)' }}>
+                    시작 시각
+                  </span>
+                  <select
+                    aria-label="방해 금지 시작 시각"
+                    value={settings.quietHoursStartHour}
+                    disabled={!settings.quietHoursEnabled}
+                    onChange={(e) => onUpdateSettings({ quietHoursStartHour: Number(e.target.value) })}
+                    className="kora-input tabular-nums disabled:opacity-50"
+                  >
+                    {HOUR_CHOICES.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="flex flex-col gap-1">
+                  <span className="text-xs font-semibold" style={{ color: 'var(--kora-text-secondary)' }}>
+                    종료 시각
+                  </span>
+                  <select
+                    aria-label="방해 금지 종료 시각"
+                    value={settings.quietHoursEndHour}
+                    disabled={!settings.quietHoursEnabled}
+                    onChange={(e) => onUpdateSettings({ quietHoursEndHour: Number(e.target.value) })}
+                    className="kora-input tabular-nums disabled:opacity-50"
+                  >
+                    {HOUR_CHOICES.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+
+              <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5" style={{ borderColor: 'var(--kora-border)' }}>
+                <div>
+                  <p className="text-[14px]" style={{ color: 'var(--kora-text)' }}>
+                    저장 기억 맥락 반영
+                  </p>
+                  <p className="text-xs" style={{ color: 'var(--kora-text-muted)' }}>
+                    선톡 생성 시 현재 캐릭터와 관련된 저장 기억을 함께 활용합니다.
+                  </p>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={settings.idleOutreachUseMemories}
+                  onChange={(e) => onUpdateSettings({ idleOutreachUseMemories: e.target.checked })}
+                  className="h-5 w-5 shrink-0"
+                />
+              </label>
+
+              <p className="text-xs leading-relaxed" style={{ color: 'var(--kora-text-muted)' }}>
+                화면이 가려지거나 응답 생성 중, 입력 작성 중, 설정 창이 열려 있을 때는 대기 타이머가 자동으로 일시정지됩니다.
+              </p>
             </section>
 
             {/* Section 3: AI & Memory */}

@@ -8,6 +8,8 @@ export type StageDisplayMode = 'bubble' | 'visual-novel';
 
 export type CompanionLlmRuntime = 'auto' | 'llama' | 'litert' | 'aicore' | 'api' | 'server';
 
+export type IdleOutreachIntervalMinutes = 5 | 15 | 30;
+
 export const BUILT_IN_MOODS: ReadonlyArray<{ key: BuiltInMoodKey; label: string; promptHint: string }> = [
   { key: 'neutral', label: '기본', promptHint: 'calm gentle expression, neutral look, facing viewer' },
   { key: 'happy', label: '기쁨', promptHint: 'warm cheerful smile, bright happy eyes, joyful expression' },
@@ -127,6 +129,15 @@ export interface CompanionStageSettings {
   autoBlink: boolean;
   idleEyeMovement: boolean;
   pointerLookAt: boolean;
+  touchReactionEnabled: boolean;
+  lipSyncEnabled: boolean;
+  compactMode: boolean;
+  idleOutreachEnabled: boolean;
+  idleOutreachIntervalMinutes: IdleOutreachIntervalMinutes;
+  idleOutreachUseMemories: boolean;
+  quietHoursEnabled: boolean;
+  quietHoursStartHour: number;
+  quietHoursEndHour: number;
   powerSave30Fps: boolean;
   maxDpr: number;
   memorySearchEnabled: boolean;
@@ -143,6 +154,15 @@ export const DEFAULT_STAGE_SETTINGS: CompanionStageSettings = {
   autoBlink: true,
   idleEyeMovement: true,
   pointerLookAt: true,
+  touchReactionEnabled: true,
+  lipSyncEnabled: true,
+  compactMode: false,
+  idleOutreachEnabled: false,
+  idleOutreachIntervalMinutes: 15,
+  idleOutreachUseMemories: true,
+  quietHoursEnabled: true,
+  quietHoursStartHour: 23,
+  quietHoursEndHour: 7,
   powerSave30Fps: true,
   maxDpr: 1.5,
   memorySearchEnabled: false,

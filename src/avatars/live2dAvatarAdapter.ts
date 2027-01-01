@@ -1,5 +1,11 @@
 import type { AvatarPackRecord } from '../types/companion.ts';
-import type { AvatarAdapter, AvatarMountContext, AvatarRuntimeStatus } from './avatarAdapter.ts';
+import type {
+  AvatarAdapter,
+  AvatarMountContext,
+  AvatarRuntimeStatus,
+  AvatarTouchZone,
+  TouchReactionMood,
+} from './avatarAdapter.ts';
 import { parseLive2dZipBytes } from './live2dPackParser.ts';
 import type { Live2dWebglRenderer } from './live2dWebglRenderer.ts';
 
@@ -10,6 +16,7 @@ export class Live2dAvatarAdapter implements AvatarAdapter {
   private renderer: Live2dWebglRenderer | null = null;
   private pack: AvatarPackRecord | null = null;
   private fallbackObjectUrl: string | null = null;
+  private fallbackWrap: HTMLDivElement | null = null;
   private fallbackImg: HTMLImageElement | null = null;
   private manualPaused = false;
   private disposed = false;
@@ -138,6 +145,8 @@ export class Live2dAvatarAdapter implements AvatarAdapter {
     const wrap = document.createElement('div');
     wrap.className = 'relative flex h-full w-full items-end justify-center overflow-hidden select-none';
     wrap.style.pointerEvents = 'none';
+    wrap.style.transition = 'transform 160ms ease-out';
+    this.fallbackWrap = wrap;
 
     if (thumbBytes && thumbBytes.byteLength > 0) {
       const url = URL.createObjectURL(new Blob([thumbBytes.slice()], { type: thumbMime }));
@@ -177,11 +186,44 @@ export class Live2dAvatarAdapter implements AvatarAdapter {
   }
 
   setLookAt(x: number, y: number): void {
-    this.renderer?.setLookAt(x, y);
+    const safeX = Math.max(-1, Math.min(1, Number.isFinite(x) ? x : 0));
+    const safeY = Math.max(-1, Math.min(1, Number.isFinite(y) ? y : 0));
+    this.renderer?.setLookAt(safeX, safeY);
+    if (!this.renderer && this.fallbackWrap) {
+      this.fallbackWrap.style.transform = `translate3d(${(safeX * 6).toFixed(1)}px, ${(safeY * 3.5).toFixed(1)}px, 0)`;
+    }
   }
 
   setIdleEyeMovement(enabled: boolean): void {
     this.renderer?.setIdleEyeMovement(enabled);
+  }
+
+  triggerInteractionPulse(zone: AvatarTouchZone, mood: TouchReactionMood): void {
+    this.renderer?.triggerInteractionPulse(zone, mood);
+    if (!this.renderer && this.fallbackImg && typeof this.fallbackImg.animate === 'function') {
+      const keyframes: Keyframe[] =
+        zone === 'head'
+          ? [
+              { transform: 'translate3d(0, 0, 0) scale(1, 1) rotate(0deg)' },
+              { transform: 'translate3d(0, 5px, 0) scale(1.015, 0.98) rotate(1.5deg)' },
+              { transform: 'translate3d(0, 0, 0) scale(1, 1) rotate(-1deg)' },
+              { transform: 'translate3d(0, 0, 0) scale(1, 1) rotate(0deg)' },
+            ]
+          : zone === 'center'
+            ? [
+                { transform: 'translate3d(0, 0, 0) rotate(0deg)' },
+                { transform: 'translate3d(5px, 0, 0) rotate(1.8deg)' },
+                { transform: 'translate3d(-4px, 0, 0) rotate(-1.5deg)' },
+                { transform: 'translate3d(0, 0, 0) rotate(0deg)' },
+              ]
+            : [
+                { transform: 'translate3d(0, 0, 0) rotate(0deg)' },
+                { transform: 'translate3d(0, -10px, 0) rotate(2deg)' },
+                { transform: 'translate3d(0, -3px, 0) rotate(-1.6deg)' },
+                { transform: 'translate3d(0, 0, 0) rotate(0deg)' },
+              ];
+      this.fallbackImg.animate(keyframes, { duration: 640, easing: 'ease-out' });
+    }
   }
 
   updateRenderOptions(opts: { powerSave30Fps?: boolean; maxDpr?: number }): void {
@@ -214,6 +256,7 @@ export class Live2dAvatarAdapter implements AvatarAdapter {
       this.fallbackObjectUrl = null;
     }
     this.fallbackImg = null;
+    this.fallbackWrap = null;
     if (this.container) {
       this.container.innerHTML = '';
       this.container = null;

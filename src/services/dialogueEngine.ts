@@ -440,3 +440,262 @@ export async function runCompanionDialogueTurn(
     runtime: res.runtime || params.runtime,
   };
 }
+
+export const IDLE_OUTREACH_INTERVAL_OPTIONS = [5, 15, 30] as const;
+export const DEFAULT_IDLE_OUTREACH_COOLDOWN_MS = 5 * 60 * 1000;
+
+export type IdleOutreachPauseReason =
+  | 'disabled'
+  | 'hidden'
+  | 'generating'
+  | 'composing'
+  | 'modal-open'
+  | 'quiet-hours'
+  | 'cooldown'
+  | null;
+
+export interface IdleOutreachGuardInput {
+  enabled: boolean;
+  isDocumentHidden: boolean;
+  isGenerating: boolean;
+  isComposingInput: boolean;
+  hasOpenModal: boolean;
+  nowMs: number;
+  lastOutreachAtMs: number;
+  cooldownMs: number;
+  quietHoursEnabled: boolean;
+  quietHoursStartHour: number;
+  quietHoursEndHour: number;
+}
+
+export interface IdleOutreachGuardResult {
+  shouldPauseTimer: boolean;
+  canTriggerNow: boolean;
+  pauseReason: IdleOutreachPauseReason;
+  remainingCooldownMs: number;
+}
+
+export interface OutreachMemoryCandidate {
+  id?: string;
+  primaryCharId?: string;
+  title?: string;
+  summary?: string;
+  detail?: string;
+  pinned?: boolean;
+  importance?: number;
+}
+
+function normalizeHour(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return ((Math.floor(value) % 24) + 24) % 24;
+}
+
+export function isWithinQuietHours(
+  dateOrHour: Date | number,
+  startHour: number,
+  endHour: number,
+  enabled = true
+): boolean {
+  if (!enabled) return false;
+  const currentHour =
+    dateOrHour instanceof Date
+      ? dateOrHour.getHours()
+      : normalizeHour(dateOrHour);
+  const start = normalizeHour(startHour);
+  const end = normalizeHour(endHour);
+  if (start === end) return false;
+  if (start < end) {
+    return currentHour >= start && currentHour < end;
+  }
+  return currentHour >= start || currentHour < end;
+}
+
+export function evaluateIdleOutreachGuard(
+  input: IdleOutreachGuardInput
+): IdleOutreachGuardResult {
+  if (!input.enabled) {
+    return {
+      shouldPauseTimer: true,
+      canTriggerNow: false,
+      pauseReason: 'disabled',
+      remainingCooldownMs: 0,
+    };
+  }
+  if (input.isDocumentHidden) {
+    return {
+      shouldPauseTimer: true,
+      canTriggerNow: false,
+      pauseReason: 'hidden',
+      remainingCooldownMs: 0,
+    };
+  }
+  if (input.isGenerating) {
+    return {
+      shouldPauseTimer: true,
+      canTriggerNow: false,
+      pauseReason: 'generating',
+      remainingCooldownMs: 0,
+    };
+  }
+  if (input.isComposingInput) {
+    return {
+      shouldPauseTimer: true,
+      canTriggerNow: false,
+      pauseReason: 'composing',
+      remainingCooldownMs: 0,
+    };
+  }
+  if (input.hasOpenModal) {
+    return {
+      shouldPauseTimer: true,
+      canTriggerNow: false,
+      pauseReason: 'modal-open',
+      remainingCooldownMs: 0,
+    };
+  }
+  if (
+    isWithinQuietHours(
+      new Date(input.nowMs),
+      input.quietHoursStartHour,
+      input.quietHoursEndHour,
+      input.quietHoursEnabled
+    )
+  ) {
+    return {
+      shouldPauseTimer: true,
+      canTriggerNow: false,
+      pauseReason: 'quiet-hours',
+      remainingCooldownMs: 0,
+    };
+  }
+
+  const cooldownMs = Math.max(0, input.cooldownMs);
+  const elapsed = input.nowMs - input.lastOutreachAtMs;
+  if (input.lastOutreachAtMs > 0 && elapsed < cooldownMs) {
+    return {
+      shouldPauseTimer: false,
+      canTriggerNow: false,
+      pauseReason: 'cooldown',
+      remainingCooldownMs: Math.max(0, cooldownMs - elapsed),
+    };
+  }
+
+  return {
+    shouldPauseTimer: false,
+    canTriggerNow: true,
+    pauseReason: null,
+    remainingCooldownMs: 0,
+  };
+}
+
+export function selectOutreachMemorySnippets(
+  entries: ReadonlyArray<OutreachMemoryCandidate>,
+  charId?: string,
+  maxItems = 3
+): string[] {
+  if (!Array.isArray(entries) || entries.length === 0 || maxItems <= 0) {
+    return [];
+  }
+  const scored = entries
+    .map((entry, index) => {
+      const text = (entry.summary || entry.title || entry.detail || '').trim();
+      if (!text) return null;
+      const charMatch = Boolean(charId && entry.primaryCharId && entry.primaryCharId === charId);
+      const score =
+        (charMatch ? 100 : 0) +
+        (entry.pinned ? 30 : 0) +
+        (typeof entry.importance === 'number' ? entry.importance * 5 : 0);
+      return { text, score, index };
+    })
+    .filter((item): item is { text: string; score: number; index: number } => item !== null);
+
+  scored.sort((a, b) => b.score - a.score || a.index - b.index);
+
+  const unique: string[] = [];
+  for (const item of scored) {
+    if (!unique.includes(item.text)) {
+      unique.push(item.text);
+      if (unique.length >= maxItems) break;
+    }
+  }
+  return unique;
+}
+
+export function buildIdleOutreachPrompt(params: {
+  character: CompanionCharacter;
+  idleMinutes: number;
+  memorySnippets?: string[];
+  showInnerThought: boolean;
+}): string {
+  const safeMinutes = Math.max(1, Math.round(params.idleMinutes));
+  const lines: string[] = [
+    `사용자가 약 ${safeMinutes}분 동안 조용히 머물러 있습니다.`,
+    `'${params.character.name}'의 말투로 부담스럽지 않은 짧은 인사나 다정한 안부 말 걸기를 1~2문장으로 먼저 건네 주세요.`,
+    '타이머나 대기 시간 시스템을 직접 언급하지 말고 자연스러운 일상 대화처럼 말하세요.',
+  ];
+  if (params.memorySnippets && params.memorySnippets.length > 0) {
+    lines.push(
+      `참고할 기억 맥락: ${params.memorySnippets.join(' / ')}`
+    );
+  }
+  if (params.showInnerThought) {
+    lines.push('가능하면 속마음 한 문장도 함께 담아 주세요.');
+  }
+  return lines.join('\n');
+}
+
+export interface RunIdleOutreachTurnParams {
+  character: CompanionCharacter;
+  history: DialogueMessage[];
+  idleMinutes: number;
+  availableMoods: string[];
+  showInnerThought: boolean;
+  memorySnippets?: string[];
+  runtime: CompanionLlmRuntime;
+  temperature: number;
+  maxTokens: number;
+  signal?: AbortSignal;
+}
+
+export async function runIdleOutreachTurn(
+  params: RunIdleOutreachTurnParams
+): Promise<RunCompanionTurnResult> {
+  if (typeof window === 'undefined' || !window.rona?.llm) {
+    throw new Error('대화 엔진에 연결할 수 없는 환경입니다.');
+  }
+
+  const system = buildCompanionSystemPrompt({
+    character: params.character,
+    availableMoods: params.availableMoods,
+    showInnerThought: params.showInnerThought,
+    memorySnippets: params.memorySnippets,
+  });
+
+  const recentHistory = params.history.slice(-8).map((msg) => ({
+    role: msg.role,
+    content: msg.text,
+  }));
+
+  const outreachInstruction = buildIdleOutreachPrompt({
+    character: params.character,
+    idleMinutes: params.idleMinutes,
+    memorySnippets: params.memorySnippets,
+    showInnerThought: params.showInnerThought,
+  });
+
+  const res = await window.rona.llm.chat({
+    system,
+    messages: [...recentHistory, { role: 'user', content: outreachInstruction }],
+    runtime: params.runtime,
+    temperature: params.temperature,
+    maxTokens: Math.min(params.maxTokens, 260),
+    signal: params.signal,
+  });
+
+  return {
+    rawText: res.text,
+    parsed: parseCompanionResponse(res.text, params.availableMoods),
+    model: res.model || '',
+    runtime: res.runtime || params.runtime,
+  };
+}

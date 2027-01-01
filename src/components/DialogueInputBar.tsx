@@ -19,6 +19,7 @@ export interface DialogueInputBarProps {
   onRetryLast: () => void;
   onRefreshStatus: () => void;
   onRuntimeChange: (runtime: CompanionLlmRuntime) => void;
+  onFocusChange?: (focused: boolean) => void;
   runtime: CompanionLlmRuntime;
   memorySearchEnabled: boolean;
   llmStatus: RonaLlmStatusSnapshot | null;
@@ -44,6 +45,7 @@ export const DialogueInputBar: React.FC<DialogueInputBarProps> = ({
   onRetryLast,
   onRefreshStatus,
   onRuntimeChange,
+  onFocusChange,
   runtime,
   memorySearchEnabled,
   llmStatus,
@@ -161,6 +163,8 @@ export const DialogueInputBar: React.FC<DialogueInputBarProps> = ({
           value={value}
           onChange={(e) => onChange(e.target.value)}
           onKeyDown={handleKeyDown}
+          onFocus={() => onFocusChange?.(true)}
+          onBlur={() => onFocusChange?.(false)}
           disabled={isGenerating}
           placeholder="동반자에게 말을 걸어 보세요..."
           className="kora-input max-h-28 flex-1 resize-none leading-relaxed"
