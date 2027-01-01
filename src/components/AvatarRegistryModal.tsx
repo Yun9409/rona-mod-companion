@@ -1,0 +1,1158 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  Check,
+  FolderArchive,
+  HardDrive,
+  Image as ImageIcon,
+  ImagePlus,
+  Layers,
+  Loader2,
+  Plus,
+  SlidersHorizontal,
+  Sparkles,
+  Trash2,
+  Upload,
+  Wand2,
+  X,
+} from 'lucide-react';
+import { getAvatarTypeSupportInfo } from '../avatars/avatarAdapter.ts';
+import { Live2dPackValidationError, parseLive2dZipBytes } from '../avatars/live2dPackParser.ts';
+import { getCompanionStorage } from '../services/companionStorage.ts';
+import { generateExpressionVariant, resizeImageToSprite } from '../services/spriteGenerator.ts';
+import {
+  AVATAR_PACK_OVERSIZE_BYTES,
+  BUILT_IN_MOODS,
+  formatMegabytes,
+  getMoodLabel,
+  type AvatarPackRecord,
+  type AvatarType,
+  type CubismCoreMeta,
+  type Live2dMoodBinding,
+  type StorageUsageSummary,
+} from '../types/companion.ts';
+
+export interface AvatarRegistryModalProps {
+  open: boolean;
+  packs: AvatarPackRecord[];
+  activeAvatarId: string | null;
+  cubismCoreMeta: CubismCoreMeta | null;
+  storageSummary: StorageUsageSummary;
+  onClose: () => void;
+  onSelectAvatar: (packId: string) => void;
+  onPacksChanged: () => Promise<void>;
+  onOpenSettings: () => void;
+  onToast: (message: string, tone?: 'info' | 'success' | 'warning' | 'error') => void;
+  onRequestConfirm: (opts: {
+    title: string;
+    description: string;
+    confirmLabel: string;
+    onConfirm: () => Promise<void>;
+  }) => void;
+}
+
+const AVATAR_TABS: ReadonlyArray<{ type: AvatarType; label: string }> = [
+  { type: 'static', label: '정적 표정' },
+  { type: 'live2d', label: 'Live2D' },
+  { type: 'spine', label: 'Spine' },
+  { type: 'vrm', label: 'VRM' },
+];
+
+export const AvatarRegistryModal: React.FC<AvatarRegistryModalProps> = ({
+  open,
+  packs,
+  activeAvatarId,
+  cubismCoreMeta,
+  storageSummary,
+  onClose,
+  onSelectAvatar,
+  onPacksChanged,
+  onOpenSettings,
+  onToast,
+  onRequestConfirm,
+}) => {
+  const storage = useMemo(() => getCompanionStorage(), []);
+
+  const [createTab, setCreateTab] = useState<AvatarType>('static');
+  const [editingPackId, setEditingPackId] = useState<string | null>(null);
+
+  // Static creation form
+  const [newStaticName, setNewStaticName] = useState('');
+  const [newStaticPrompt, setNewStaticPrompt] = useState('');
+  const [customMoodKey, setCustomMoodKey] = useState('');
+  const [customMoodLabel, setCustomMoodLabel] = useState('');
+
+  // Variant generation options
+  const [denoiseStrength, setDenoiseStrength] = useState(0.42);
+  const [removeSolidBg, setRemoveSolidBg] = useState(true);
+  const [generatingMood, setGeneratingMood] = useState<string | null>(null);
+  const [genProgressText, setGenProgressText] = useState('');
+
+  // Live2D import form
+  const [live2dName, setLive2dName] = useState('');
+  const [importingZip, setImportingZip] = useState(false);
+  const [zipError, setZipError] = useState<string | null>(null);
+
+  // Preview object URLs for active edited static pack
+  const [previewUrls, setPreviewUrls] = useState<Record<string, string>>({});
+  const fileUploadMoodRef = useRef<string>('neutral');
+  const staticFileInputRef = useRef<HTMLInputElement | null>(null);
+  const live2dZipInputRef = useRef<HTMLInputElement | null>(null);
+  const live2dThumbInputRef = useRef<HTMLInputElement | null>(null);
+
+  const editingPack = useMemo(
+    () => packs.find((p) => p.id === editingPackId) ?? null,
+    [packs, editingPackId]
+  );
+
+  // Load previews for currently edited pack
+  useEffect(() => {
+    if (!open || !editingPack) {
+      setPreviewUrls({});
+      return;
+    }
+    let cancelled = false;
+    const created: string[] = [];
+
+    void (async () => {
+      const next: Record<string, string> = {};
+      if (editingPack.avatarType === 'static' && editingPack.expressions) {
+        for (const [moodKey, expr] of Object.entries(editingPack.expressions)) {
+          const loaded = await storage.readBlobBytes(expr.blobKey);
+          if (!loaded || cancelled) continue;
+          const url = URL.createObjectURL(new Blob([loaded.bytes.slice()], { type: loaded.mimeType }));
+          created.push(url);
+          next[moodKey] = url;
+        }
+      } else if (editingPack.thumbnailBlobKey) {
+        const loaded = await storage.readBlobBytes(editingPack.thumbnailBlobKey);
+        if (loaded && !cancelled) {
+          const url = URL.createObjectURL(new Blob([loaded.bytes.slice()], { type: loaded.mimeType }));
+          created.push(url);
+          next.__thumb = url;
+        }
+      }
+      if (!cancelled) {
+        setPreviewUrls(next);
+      } else {
+        created.forEach((u) => URL.revokeObjectURL(u));
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      created.forEach((u) => URL.revokeObjectURL(u));
+    };
+  }, [open, editingPack, storage]);
+
+  const handleCreateStaticPack = useCallback(async () => {
+    const name = newStaticName.trim() || `정적 아바타 ${packs.length + 1}`;
+    const created = await storage.createStaticAvatarPack({
+      name,
+      basePrompt: newStaticPrompt.trim(),
+    });
+    setNewStaticName('');
+    setNewStaticPrompt('');
+    setEditingPackId(created.id);
+    onSelectAvatar(created.id);
+    await onPacksChanged();
+    onToast(`'${created.name}' 아바타를 만들었습니다.`, 'success');
+  }, [newStaticName, newStaticPrompt, packs.length, storage, onSelectAvatar, onPacksChanged, onToast]);
+
+  const handlePickFromGallery = useCallback(
+    async (pack: AvatarPackRecord, moodKey: string, label: string) => {
+      if (!window.rona?.gallery?.pick) {
+        onToast('갤러리 선택 기능을 사용할 수 없는 환경입니다.', 'warning');
+        return;
+      }
+      try {
+        const picked = await window.rona.gallery.pick({
+          title: `${label} 표정 이미지 선택`,
+          subtitle: '표정으로 사용할 이미지를 골라 주세요.',
+        });
+        if (!picked?.dataUrl) return;
+        const resized = await resizeImageToSprite(picked.dataUrl, {
+          maxDimension: 1280,
+          preferredMime: 'image/webp',
+        });
+        const updated = await storage.upsertStaticExpression({
+          packId: pack.id,
+          moodKey,
+          label,
+          bytes: resized.bytes,
+          mimeType: resized.mimeType,
+          width: resized.width,
+          height: resized.height,
+          source: 'gallery',
+        });
+        await onPacksChanged();
+        if (updated.oversizeWarning) {
+          onToast('아바타 전체 용량이 40MB를 초과했습니다. 이미지 크기 압축을 권장합니다.', 'warning');
+        } else {
+          onToast(`'${label}' 표정을 갤러리에서 불러왔습니다.`, 'success');
+        }
+      } catch (err) {
+        onToast(err instanceof Error ? err.message : '갤러리 이미지를 불러오지 못했습니다.', 'error');
+      }
+    },
+    [storage, onPacksChanged, onToast]
+  );
+
+  const handleUploadLocalFile = useCallback(
+    async (e: React.ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      e.target.value = '';
+      if (!file || !editingPack || editingPack.avatarType !== 'static') return;
+      const moodKey = fileUploadMoodRef.current;
+      const label = getMoodLabel(moodKey, editingPack.customMoodLabels);
+      try {
+        const preferredMime = file.type === 'image/png' ? 'image/png' : 'image/webp';
+        const resized = await resizeImageToSprite(file, {
+          maxDimension: 1280,
+          preferredMime,
+        });
+        const updated = await storage.upsertStaticExpression({
+          packId: editingPack.id,
+          moodKey,
+          label,
+          bytes: resized.bytes,
+          mimeType: resized.mimeType,
+          width: resized.width,
+          height: resized.height,
+          source: 'upload',
+        });
+        await onPacksChanged();
+        if (updated.oversizeWarning) {
+          onToast('아바타 전체 용량이 40MB를 초과했습니다. 이미지 크기 압축을 권장합니다.', 'warning');
+        } else {
+          onToast(`'${label}' 표정 이미지를 저장했습니다.`, 'success');
+        }
+      } catch (err) {
+        onToast(err instanceof Error ? err.message : '이미지 처리에 실패했습니다.', 'error');
+      }
+    },
+    [editingPack, storage, onPacksChanged, onToast]
+  );
+
+  const handleGenerateVariant = useCallback(
+    async (pack: AvatarPackRecord, moodKey: string, label: string) => {
+      if (generatingMood) return;
+      setGeneratingMood(moodKey);
+      setGenProgressText('이미지 생성 준비 중...');
+      try {
+        // Use neutral expression (or any existing expression) as initImageDataUrl reference
+        let initImageDataUrl: string | undefined;
+        const refAsset =
+          pack.expressions?.neutral ??
+          (pack.expressions ? Object.values(pack.expressions)[0] : undefined);
+        if (refAsset && refAsset.moodKey !== moodKey) {
+          const loaded = await storage.readBlobBytes(refAsset.blobKey);
+          if (loaded) {
+            const blob = new Blob([loaded.bytes.slice()], { type: loaded.mimeType });
+            const resizedRef = await resizeImageToSprite(blob, {
+              maxDimension: 768,
+              preferredMime: 'image/png',
+            });
+            initImageDataUrl = resizedRef.dataUrl;
+          }
+        }
+
+        const result = await generateExpressionVariant({
+          basePrompt: pack.basePrompt || pack.name,
+          moodKey,
+          moodLabel: label,
+          initImageDataUrl,
+          denoisingStrength: denoiseStrength,
+          seed: pack.fixedSeed,
+          removeSolidBackground: removeSolidBg,
+          onProgress: (percent, phase) => {
+            setGenProgressText(`${phase} ${Math.round(percent)}%`);
+          },
+        });
+
+        await storage.updateAvatarPackMeta(pack.id, { fixedSeed: result.seed });
+        const updated = await storage.upsertStaticExpression({
+          packId: pack.id,
+          moodKey,
+          label,
+          bytes: result.bytes,
+          mimeType: result.mimeType,
+          width: result.width,
+          height: result.height,
+          source: 'generated',
+        });
+        await onPacksChanged();
+        if (updated.oversizeWarning) {
+          onToast('아바타 전체 용량이 40MB를 초과했습니다. 이미지 크기 압축을 권장합니다.', 'warning');
+        } else {
+          onToast(`'${label}' 표정 변주를 생성해 등록했습니다.`, 'success');
+        }
+      } catch (err) {
+        onToast(err instanceof Error ? err.message : '표정 이미지 생성에 실패했습니다.', 'error');
+      } finally {
+        setGeneratingMood(null);
+        setGenProgressText('');
+      }
+    },
+    [generatingMood, storage, denoiseStrength, removeSolidBg, onPacksChanged, onToast]
+  );
+
+  const handleAddCustomMood = useCallback(async () => {
+    if (!editingPack || editingPack.avatarType !== 'static') return;
+    const rawKey = customMoodKey.trim().toLowerCase().replace(/[^a-z0-9가-힣_-]/g, '');
+    if (!rawKey) {
+      onToast('추가할 표정 키를 입력해 주세요.', 'warning');
+      return;
+    }
+    const nextLabels = {
+      ...editingPack.customMoodLabels,
+      [rawKey]: customMoodLabel.trim() || rawKey,
+    };
+    await storage.updateAvatarPackMeta(editingPack.id, { customMoodLabels: nextLabels });
+    setCustomMoodKey('');
+    setCustomMoodLabel('');
+    await onPacksChanged();
+    onToast(`커스텀 표정 '${nextLabels[rawKey]}' 항목을 추가했습니다.`, 'success');
+  }, [editingPack, customMoodKey, customMoodLabel, storage, onPacksChanged, onToast]);
+
+  const handleImportLive2dZip = useCallback(
+    async (e: React.ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      e.target.value = '';
+      if (!file) return;
+      setImportingZip(true);
+      setZipError(null);
+      try {
+        const zipBytes = new Uint8Array(await file.arrayBuffer());
+        const parsed = parseLive2dZipBytes(zipBytes);
+
+        let thumbBytes: Uint8Array | undefined;
+        let thumbMime: string | undefined;
+        if (parsed.thumbnailCandidate) {
+          try {
+            const rawBlob = new Blob([parsed.thumbnailCandidate.bytes.slice()], {
+              type: parsed.thumbnailCandidate.mimeType,
+            });
+            const resizedThumb = await resizeImageToSprite(rawBlob, {
+              maxDimension: 640,
+              preferredMime: 'image/webp',
+            });
+            thumbBytes = resizedThumb.bytes;
+            thumbMime = resizedThumb.mimeType;
+          } catch {
+            thumbBytes = parsed.thumbnailCandidate.bytes;
+            thumbMime = parsed.thumbnailCandidate.mimeType;
+          }
+        }
+
+        const created = await storage.createLive2dAvatarPack({
+          name: live2dName.trim() || file.name.replace(/\.zip$/i, ''),
+          zipBytes,
+          archiveFileName: file.name,
+          live2dMeta: parsed.metadata,
+          moodBindings: parsed.suggestedMoodBindings,
+          thumbnailBytes: thumbBytes,
+          thumbnailMimeType: thumbMime,
+        });
+
+        setLive2dName('');
+        setEditingPackId(created.id);
+        onSelectAvatar(created.id);
+        await onPacksChanged();
+
+        if (created.totalBytes > AVATAR_PACK_OVERSIZE_BYTES) {
+          onToast(
+            'Live2D 팩 크기가 40MB를 초과합니다. 텍스처 해상도를 줄여 재압축하면 더 쾌적하게 동작합니다.',
+            'warning'
+          );
+        } else if (!cubismCoreMeta) {
+          onToast(
+            `'${created.name}' 등록 완료! 실시간 재생을 위해 설정에서 Live2D 코어 파일을 등록해 주세요.`,
+            'info'
+          );
+        } else {
+          onToast(`'${created.name}' Live2D 아바타를 등록했습니다.`, 'success');
+        }
+      } catch (err) {
+        const msg =
+          err instanceof Live2dPackValidationError
+            ? err.message
+            : err instanceof Error
+              ? err.message
+              : 'Live2D 압축 팩 검증에 실패했습니다.';
+        setZipError(msg);
+        onToast(msg, 'error');
+      } finally {
+        setImportingZip(false);
+      }
+    },
+    [live2dName, storage, onSelectAvatar, onPacksChanged, cubismCoreMeta, onToast]
+  );
+
+  const handleUploadLive2dThumb = useCallback(
+    async (e: React.ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      e.target.value = '';
+      if (!file || !editingPack) return;
+      try {
+        const resized = await resizeImageToSprite(file, {
+          maxDimension: 640,
+          preferredMime: 'image/webp',
+        });
+        await storage.updateAvatarThumbnail(editingPack.id, resized.bytes, resized.mimeType);
+        await onPacksChanged();
+        onToast('아바타 썸네일을 변경했습니다.', 'success');
+      } catch (err) {
+        onToast(err instanceof Error ? err.message : '썸네일 변경에 실패했습니다.', 'error');
+      }
+    },
+    [editingPack, storage, onPacksChanged, onToast]
+  );
+
+  const handleLive2dBindingChange = useCallback(
+    async (pack: AvatarPackRecord, moodKey: string, patch: Partial<Live2dMoodBinding>) => {
+      const current = pack.moodBindings ?? {};
+      const next: Record<string, Live2dMoodBinding> = {
+        ...current,
+        [moodKey]: {
+          ...current[moodKey],
+          ...patch,
+        },
+      };
+      await storage.updateAvatarPackMeta(pack.id, { moodBindings: next });
+      await onPacksChanged();
+    },
+    [storage, onPacksChanged]
+  );
+
+  if (!open) return null;
+
+  const staticMoodKeys = editingPack?.avatarType === 'static'
+    ? Array.from(
+        new Set([
+          ...BUILT_IN_MOODS.map((m) => m.key),
+          ...Object.keys(editingPack.customMoodLabels ?? {}),
+          ...Object.keys(editingPack.expressions ?? {}),
+        ])
+      )
+    : [];
+
+  const supportInfo = getAvatarTypeSupportInfo(createTab);
+
+  return (
+    <div
+      className="fixed inset-0 z-40 flex items-center justify-center p-2 sm:p-4"
+      style={{ backgroundColor: 'var(--stage-backdrop-scrim)' }}
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="avatar-registry-title"
+    >
+      <div className="kora-glass-modal flex h-[90vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl">
+        {/* Hidden inputs */}
+        <input
+          ref={staticFileInputRef}
+          type="file"
+          accept="image/png,image/webp,image/jpeg"
+          className="hidden"
+          onChange={handleUploadLocalFile}
+        />
+        <input
+          ref={live2dZipInputRef}
+          type="file"
+          accept=".zip,application/zip"
+          className="hidden"
+          onChange={handleImportLive2dZip}
+        />
+        <input
+          ref={live2dThumbInputRef}
+          type="file"
+          accept="image/png,image/webp,image/jpeg"
+          className="hidden"
+          onChange={handleUploadLive2dThumb}
+        />
+
+        {/* Header */}
+        <div
+          className="flex items-center justify-between gap-3 border-b px-4 py-3"
+          style={{ borderColor: 'var(--kora-border)' }}
+        >
+          <div className="flex items-center gap-2.5">
+            <Layers className="h-5 w-5" style={{ color: 'var(--kora-accent-text)' }} />
+            <div>
+              <h2 id="avatar-registry-title" className="text-[16px] font-bold" style={{ color: 'var(--kora-text)' }}>
+                아바타 관리
+              </h2>
+              <p className="text-xs tabular-nums" style={{ color: 'var(--kora-text-muted)' }}>
+                등록된 아바타 {packs.length}개 · 전체 {formatMegabytes(storageSummary.totalBytes)}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="touch-target rounded-xl kora-btn-glass"
+            aria-label="아바타 관리 닫기"
+          >
+            <X className="h-5 w-5" />
+          </button>
+        </div>
+
+        {/* Scrollable Body */}
+        <div className="h-full overflow-y-auto overflow-x-hidden p-4">
+          <div className="flex flex-col gap-5">
+            {/* Section 1: New Avatar Registration */}
+            <section className="kora-glass-card rounded-2xl p-4">
+              <div className="mb-3 flex items-center justify-between gap-2">
+                <h3 className="text-[15px] font-semibold" style={{ color: 'var(--kora-text)' }}>
+                  새 아바타 등록
+                </h3>
+                <span className="text-xs" style={{ color: 'var(--kora-text-muted)' }}>
+                  형식별 등록
+                </span>
+              </div>
+
+              <div className="grid grid-cols-4 gap-2">
+                {AVATAR_TABS.map((tab) => {
+                  const active = createTab === tab.type;
+                  return (
+                    <button
+                      key={tab.type}
+                      type="button"
+                      onClick={() => {
+                        setCreateTab(tab.type);
+                        setZipError(null);
+                      }}
+                      className={`rounded-xl px-2 text-[13px] ${active ? 'kora-btn-primary' : 'kora-btn-glass'}`}
+                    >
+                      {tab.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {createTab === 'static' && (
+                <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <label className="flex flex-col gap-1.5">
+                    <span className="text-xs font-semibold" style={{ color: 'var(--kora-text-secondary)' }}>
+                      아바타 이름
+                    </span>
+                    <input
+                      type="text"
+                      value={newStaticName}
+                      onChange={(e) => setNewStaticName(e.target.value)}
+                      placeholder="예: 아로나 교복 세트"
+                      className="kora-input"
+                    />
+                  </label>
+
+                  <label className="flex flex-col gap-1.5">
+                    <span className="text-xs font-semibold" style={{ color: 'var(--kora-text-secondary)' }}>
+                      외형 기준 프롬프트
+                    </span>
+                    <input
+                      type="text"
+                      value={newStaticPrompt}
+                      onChange={(e) => setNewStaticPrompt(e.target.value)}
+                      placeholder="표정 변주 생성 시 유지할 외형 묘사"
+                      className="kora-input"
+                    />
+                  </label>
+
+                  <div className="sm:col-span-2">
+                    <button
+                      type="button"
+                      onClick={handleCreateStaticPack}
+                      className="kora-btn-primary inline-flex w-full items-center justify-center gap-2 rounded-xl px-4 text-[14px]"
+                    >
+                      <Plus className="h-4 w-4" />
+                      정적 표정 세트 만들기
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {createTab === 'live2d' && (
+                <div className="mt-4 flex flex-col gap-3">
+                  {!cubismCoreMeta && (
+                    <div
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-xs"
+                      style={{
+                        backgroundColor: 'var(--kora-warn-soft)',
+                        borderColor: 'var(--kora-warn-border)',
+                        color: 'var(--kora-warn-text)',
+                      }}
+                    >
+                      <span className="min-w-0 flex-1 leading-relaxed">
+                        Live2D 코어가 아직 등록되지 않아도 압축 팩 가져오기, 구조 검증, 표정 매핑과 썸네일 표시는 바로 사용할 수 있습니다.
+                      </span>
+                      <button
+                        type="button"
+                        onClick={onOpenSettings}
+                        className="kora-btn-tonal rounded-lg px-3 text-xs"
+                      >
+                        코어 등록 이동
+                      </button>
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <label className="flex flex-col gap-1.5">
+                      <span className="text-xs font-semibold" style={{ color: 'var(--kora-text-secondary)' }}>
+                        아바타 표시 이름
+                      </span>
+                      <input
+                        type="text"
+                        value={live2dName}
+                        onChange={(e) => setLive2dName(e.target.value)}
+                        placeholder="비워두면 ZIP 파일명을 사용합니다"
+                        className="kora-input"
+                      />
+                    </label>
+
+                    <div className="flex flex-col justify-end">
+                      <button
+                        type="button"
+                        disabled={importingZip}
+                        onClick={() => live2dZipInputRef.current?.click()}
+                        className="kora-btn-primary inline-flex w-full items-center justify-center gap-2 rounded-xl px-4 text-[14px]"
+                      >
+                        {importingZip ? (
+                          <Loader2 className="h-4 w-4 animate-spin" />
+                        ) : (
+                          <FolderArchive className="h-4 w-4" />
+                        )}
+                        {importingZip ? '압축 팩 검증 중...' : 'Live2D ZIP 파일 가져오기'}
+                      </button>
+                    </div>
+                  </div>
+
+                  {zipError && (
+                    <p
+                      className="rounded-xl border px-3 py-2 text-xs"
+                      style={{
+                        backgroundColor: 'var(--kora-danger-soft)',
+                        borderColor: 'var(--kora-danger-border)',
+                        color: 'var(--kora-danger-text)',
+                      }}
+                    >
+                      {zipError}
+                    </p>
+                  )}
+
+                  <p className="text-xs leading-relaxed" style={{ color: 'var(--kora-text-muted)' }}>
+                    원본 ZIP 파일 1개로 저장하며 .model3.json, .moc3, 텍스처, 표정, 모션 구성을 자동 검증합니다. 40MB 초과 시 압축 경고를 표시합니다.
+                  </p>
+                </div>
+              )}
+
+              {(createTab === 'spine' || createTab === 'vrm') && (
+                <div
+                  className="mt-4 flex flex-col gap-2 rounded-2xl border p-4"
+                  style={{
+                    backgroundColor: 'var(--kora-surface-2)',
+                    borderColor: 'var(--kora-border)',
+                  }}
+                >
+                  <div className="flex items-center gap-2 text-[14px] font-semibold" style={{ color: 'var(--kora-text)' }}>
+                    <Sparkles className="h-4 w-4" style={{ color: 'var(--kora-accent-text)' }} />
+                    {supportInfo.label} 형식 지원 안내
+                  </div>
+                  <p className="text-[13px] leading-relaxed" style={{ color: 'var(--kora-text-secondary)' }}>
+                    {supportInfo.stageNotice} 현재 단계에서는 정적 표정 세트와 Live2D 아바타를 먼저 등록해 사용할 수 있습니다.
+                  </p>
+                </div>
+              )}
+            </section>
+
+            {/* Section 2: Registered Avatar List */}
+            <section className="flex flex-col gap-3">
+              <h3 className="text-[15px] font-semibold" style={{ color: 'var(--kora-text)' }}>
+                등록된 아바타 목록
+              </h3>
+
+              {packs.length === 0 ? (
+                <div className="kora-glass-tile rounded-2xl p-6 text-center text-[13px]" style={{ color: 'var(--kora-text-muted)' }}>
+                  등록된 아바타가 없습니다. 위에서 정적 표정 세트나 Live2D ZIP 파일을 등록해 보세요.
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  {packs.map((pack) => {
+                    const isActive = pack.id === activeAvatarId;
+                    const isEditing = pack.id === editingPackId;
+                    const exprCount =
+                      pack.avatarType === 'static'
+                        ? Object.keys(pack.expressions ?? {}).length
+                        : pack.live2dMeta?.expressions.length ?? 0;
+
+                    return (
+                      <div
+                        key={pack.id}
+                        className="kora-glass-card flex flex-col justify-between gap-3 rounded-2xl p-3.5"
+                        style={
+                          isActive
+                            ? { borderColor: 'var(--kora-accent)', boxShadow: '0 0 0 1px var(--kora-accent)' }
+                            : undefined
+                        }
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2">
+                              <span className="truncate text-[15px] font-bold" style={{ color: 'var(--kora-text)' }}>
+                                {pack.name}
+                              </span>
+                              <span
+                                className="shrink-0 rounded-full px-2 py-0.5 text-xs font-medium"
+                                style={{
+                                  backgroundColor: 'var(--kora-accent-soft)',
+                                  color: 'var(--kora-accent-text)',
+                                }}
+                              >
+                                {pack.avatarType === 'live2d' ? 'Live2D' : '정적 표정'}
+                              </span>
+                            </div>
+                            <p className="mt-1 text-xs tabular-nums" style={{ color: 'var(--kora-text-muted)' }}>
+                              표정 {exprCount}종 · {formatMegabytes(pack.totalBytes)}
+                            </p>
+                          </div>
+
+                          {pack.oversizeWarning && (
+                            <span
+                              className="inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-xs font-semibold"
+                              style={{
+                                backgroundColor: 'var(--kora-warn-soft)',
+                                color: 'var(--kora-warn-text)',
+                              }}
+                            >
+                              <AlertTriangle className="h-3.5 w-3.5" />
+                              40MB 초과
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="grid grid-cols-3 gap-2">
+                          <button
+                            type="button"
+                            onClick={() => onSelectAvatar(pack.id)}
+                            className={`inline-flex items-center justify-center gap-1 rounded-xl px-2 text-xs ${
+                              isActive ? 'kora-btn-primary' : 'kora-btn-tonal'
+                            }`}
+                          >
+                            {isActive && <Check className="h-3.5 w-3.5" />}
+                            {isActive ? '사용 중' : '적용'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEditingPackId(isEditing ? null : pack.id)}
+                            className={`inline-flex items-center justify-center gap-1 rounded-xl px-2 text-xs ${
+                              isEditing ? 'kora-btn-primary' : 'kora-btn-glass'
+                            }`}
+                          >
+                            <SlidersHorizontal className="h-3.5 w-3.5" />
+                            편집
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onRequestConfirm({
+                                title: '아바타 삭제',
+                                description: `'${pack.name}' 아바타와 저장된 이미지 데이터를 0바이트로 초기화해 용량을 회수합니다. 계속할까요?`,
+                                confirmLabel: '삭제 및 용량 회수',
+                                onConfirm: async () => {
+                                  await storage.deleteAvatarPack(pack.id);
+                                  if (editingPackId === pack.id) setEditingPackId(null);
+                                  await onPacksChanged();
+                                  onToast(`'${pack.name}' 아바타를 삭제하고 용량을 회수했습니다.`, 'success');
+                                },
+                              })
+                            }
+                            className="kora-btn-danger-soft inline-flex items-center justify-center gap-1 rounded-xl px-2 text-xs"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                            삭제
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+
+            {/* Section 3: Active Pack Editor (Static or Live2D) */}
+            {editingPack && editingPack.avatarType === 'static' && (
+              <section className="kora-glass-card flex flex-col gap-4 rounded-2xl p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-[15px] font-bold" style={{ color: 'var(--kora-text)' }}>
+                      {editingPack.name} 표정 세트 편집
+                    </h3>
+                    <p className="text-xs tabular-nums" style={{ color: 'var(--kora-text-muted)' }}>
+                      고정 시드 {editingPack.fixedSeed ?? '자동'} · {formatMegabytes(editingPack.totalBytes)}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setEditingPackId(null)}
+                    className="kora-btn-glass rounded-xl px-3 text-xs"
+                  >
+                    편집 접기
+                  </button>
+                </div>
+
+                {/* Variant Generation Settings */}
+                <div
+                  className="grid grid-cols-1 gap-3 rounded-xl border p-3.5 sm:grid-cols-2"
+                  style={{ backgroundColor: 'var(--kora-surface-2)', borderColor: 'var(--kora-border)' }}
+                >
+                  <label className="flex flex-col gap-1.5 sm:col-span-2">
+                    <span className="text-xs font-semibold" style={{ color: 'var(--kora-text-secondary)' }}>
+                      외형 기준 프롬프트
+                    </span>
+                    <input
+                      type="text"
+                      defaultValue={editingPack.basePrompt || ''}
+                      onBlur={(e) => {
+                        void storage
+                          .updateAvatarPackMeta(editingPack.id, { basePrompt: e.target.value.trim() })
+                          .then(onPacksChanged);
+                      }}
+                      placeholder="표정 변주 생성 시 유지할 캐릭터 외형 묘사"
+                      className="kora-input"
+                    />
+                  </label>
+
+                  <div className="flex flex-col gap-1.5">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-semibold" style={{ color: 'var(--kora-text-secondary)' }}>
+                        표정 변화 강도
+                      </span>
+                      <span className="font-semibold tabular-nums" style={{ color: 'var(--kora-accent-text)' }}>
+                        {denoiseStrength.toFixed(2)}
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.2}
+                      max={0.8}
+                      step={0.02}
+                      value={denoiseStrength}
+                      onChange={(e) => setDenoiseStrength(Number(e.target.value))}
+                      className="w-full"
+                    />
+                    <div className="flex justify-between text-xs tabular-nums" style={{ color: 'var(--kora-text-muted)' }}>
+                      <span>0.20 유지</span>
+                      <span>0.50 균형</span>
+                      <span>0.80 변형</span>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-col justify-between gap-2">
+                    <label className="flex cursor-pointer items-center justify-between gap-2 rounded-xl border px-3 py-2.5" style={{ borderColor: 'var(--kora-border)' }}>
+                      <span className="text-xs font-medium" style={{ color: 'var(--kora-text)' }}>
+                        단색 배경 자동 투명화
+                      </span>
+                      <input
+                        type="checkbox"
+                        checked={removeSolidBg}
+                        onChange={(e) => setRemoveSolidBg(e.target.checked)}
+                        className="h-5 w-5"
+                      />
+                    </label>
+                    {generatingMood && (
+                      <p className="text-xs tabular-nums" style={{ color: 'var(--kora-accent-text)' }}>
+                        {genProgressText || '이미지 생성 중...'}
+                      </p>
+                    )}
+                  </div>
+                </div>
+
+                {/* Expression Grid (Row-Major CSS Grid) */}
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  {staticMoodKeys.map((moodKey) => {
+                    const label = getMoodLabel(moodKey, editingPack.customMoodLabels);
+                    const asset = editingPack.expressions?.[moodKey];
+                    const thumbUrl = previewUrls[moodKey];
+                    const busyThis = generatingMood === moodKey;
+
+                    return (
+                      <div
+                        key={moodKey}
+                        className="kora-glass-tile flex flex-col gap-3 rounded-2xl p-3"
+                      >
+                        <div className="flex items-center gap-3">
+                          <div
+                            className="flex h-20 w-20 shrink-0 items-center justify-center overflow-hidden rounded-xl border"
+                            style={{
+                              backgroundColor: 'var(--kora-surface-modal)',
+                              borderColor: 'var(--kora-border)',
+                            }}
+                          >
+                            {thumbUrl ? (
+                              <img src={thumbUrl} alt={label} className="h-full w-full object-contain" />
+                            ) : (
+                              <ImageIcon className="h-6 w-6" style={{ color: 'var(--kora-text-muted)' }} />
+                            )}
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="truncate text-[14px] font-bold" style={{ color: 'var(--kora-text)' }}>
+                                {label}
+                              </span>
+                              <span className="text-xs tabular-nums" style={{ color: 'var(--kora-text-muted)' }}>
+                                {moodKey}
+                              </span>
+                            </div>
+                            <p className="mt-1 text-xs tabular-nums" style={{ color: 'var(--kora-text-muted)' }}>
+                              {asset ? `${formatMegabytes(asset.byteLength)} · 등록됨` : '이미지 미등록'}
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-3 gap-1.5">
+                          <button
+                            type="button"
+                            disabled={Boolean(generatingMood)}
+                            onClick={() => handlePickFromGallery(editingPack, moodKey, label)}
+                            className="kora-btn-glass inline-flex items-center justify-center gap-1 rounded-xl px-2 text-xs"
+                          >
+                            <ImagePlus className="h-3.5 w-3.5" />
+                            갤러리
+                          </button>
+                          <button
+                            type="button"
+                            disabled={Boolean(generatingMood)}
+                            onClick={() => {
+                              fileUploadMoodRef.current = moodKey;
+                              staticFileInputRef.current?.click();
+                            }}
+                            className="kora-btn-glass inline-flex items-center justify-center gap-1 rounded-xl px-2 text-xs"
+                          >
+                            <Upload className="h-3.5 w-3.5" />
+                            업로드
+                          </button>
+                          <button
+                            type="button"
+                            disabled={Boolean(generatingMood)}
+                            onClick={() => handleGenerateVariant(editingPack, moodKey, label)}
+                            className="kora-btn-tonal inline-flex items-center justify-center gap-1 rounded-xl px-2 text-xs"
+                          >
+                            {busyThis ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <Wand2 className="h-3.5 w-3.5" />
+                            )}
+                            생성
+                          </button>
+                        </div>
+
+                        {asset && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onRequestConfirm({
+                                title: '표정 이미지 삭제',
+                                description: `'${label}' 표정 이미지를 삭제하고 저장 공간을 0바이트로 회수할까요?`,
+                                confirmLabel: '표정 삭제',
+                                onConfirm: async () => {
+                                  await storage.deleteStaticExpression(editingPack.id, moodKey);
+                                  await onPacksChanged();
+                                  onToast(`'${label}' 표정을 삭제했습니다.`, 'success');
+                                },
+                              })
+                            }
+                            className="kora-btn-danger-soft inline-flex w-full items-center justify-center gap-1.5 rounded-xl px-3 text-xs"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                            표정 제거
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Add custom mood */}
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                  <input
+                    type="text"
+                    value={customMoodKey}
+                    onChange={(e) => setCustomMoodKey(e.target.value)}
+                    placeholder="커스텀 표정 키 예: sleepy"
+                    className="kora-input text-xs"
+                  />
+                  <input
+                    type="text"
+                    value={customMoodLabel}
+                    onChange={(e) => setCustomMoodLabel(e.target.value)}
+                    placeholder="표시 이름 예: 졸림"
+                    className="kora-input text-xs"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleAddCustomMood}
+                    className="kora-btn-tonal inline-flex items-center justify-center gap-1.5 rounded-xl px-3 text-xs"
+                  >
+                    <Plus className="h-4 w-4" />
+                    커스텀 표정 추가
+                  </button>
+                </div>
+              </section>
+            )}
+
+            {/* Live2D Mood Binding Editor */}
+            {editingPack && editingPack.avatarType === 'live2d' && editingPack.live2dMeta && (
+              <section className="kora-glass-card flex flex-col gap-4 rounded-2xl p-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-3">
+                    <div
+                      className="flex h-16 w-16 shrink-0 items-center justify-center overflow-hidden rounded-xl border"
+                      style={{ backgroundColor: 'var(--kora-surface-2)', borderColor: 'var(--kora-border)' }}
+                    >
+                      {previewUrls.__thumb ? (
+                        <img src={previewUrls.__thumb} alt={editingPack.name} className="h-full w-full object-cover" />
+                      ) : (
+                        <FolderArchive className="h-6 w-6" style={{ color: 'var(--kora-text-muted)' }} />
+                      )}
+                    </div>
+                    <div>
+                      <h3 className="text-[15px] font-bold" style={{ color: 'var(--kora-text)' }}>
+                        {editingPack.name} 표정 · 모션 매핑
+                      </h3>
+                      <p className="text-xs tabular-nums" style={{ color: 'var(--kora-text-muted)' }}>
+                        텍스처 {editingPack.live2dMeta.texturePaths.length}장 · 표정 {editingPack.live2dMeta.expressions.length}종 · 모션 그룹 {Object.keys(editingPack.live2dMeta.motionGroups).length}개
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => live2dThumbInputRef.current?.click()}
+                      className="kora-btn-tonal rounded-xl px-3 text-xs"
+                    >
+                      썸네일 변경
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEditingPackId(null)}
+                      className="kora-btn-glass rounded-xl px-3 text-xs"
+                    >
+                      닫기
+                    </button>
+                  </div>
+                </div>
+
+                {editingPack.live2dMeta.warnings.length > 0 && (
+                  <div
+                    className="rounded-xl border px-3 py-2 text-xs leading-relaxed"
+                    style={{
+                      backgroundColor: 'var(--kora-warn-soft)',
+                      borderColor: 'var(--kora-warn-border)',
+                      color: 'var(--kora-warn-text)',
+                    }}
+                  >
+                    {editingPack.live2dMeta.warnings.join(' · ')}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                  {BUILT_IN_MOODS.map((mood) => {
+                    const current = editingPack.moodBindings?.[mood.key] ?? {};
+                    const groupKeys = Object.keys(editingPack.live2dMeta?.motionGroups ?? {});
+                    return (
+                      <div key={mood.key} className="kora-glass-tile flex flex-col gap-2 rounded-xl p-3">
+                        <div className="flex items-center justify-between">
+                          <span className="text-[13px] font-bold" style={{ color: 'var(--kora-text)' }}>
+                            {mood.label}
+                          </span>
+                          <span className="text-xs" style={{ color: 'var(--kora-text-muted)' }}>
+                            {mood.key}
+                          </span>
+                        </div>
+
+                        <select
+                          aria-label={`${mood.label} 표정 선택`}
+                          value={current.expressionName ?? ''}
+                          onChange={(e) =>
+                            void handleLive2dBindingChange(editingPack, mood.key, {
+                              expressionName: e.target.value || undefined,
+                            })
+                          }
+                          className="kora-input text-xs"
+                        >
+                          <option value="">표정 파일 선택 안 함</option>
+                          {editingPack.live2dMeta?.expressions.map((expr) => (
+                            <option key={expr.name} value={expr.name}>
+                              표정: {expr.name}
+                            </option>
+                          ))}
+                        </select>
+
+                        <select
+                          aria-label={`${mood.label} 모션 그룹 선택`}
+                          value={current.motionGroup ?? ''}
+                          onChange={(e) =>
+                            void handleLive2dBindingChange(editingPack, mood.key, {
+                              motionGroup: e.target.value || undefined,
+                              motionIndex: 0,
+                            })
+                          }
+                          className="kora-input text-xs"
+                        >
+                          <option value="">모션 그룹 선택 안 함</option>
+                          {groupKeys.map((group) => (
+                            <option key={group} value={group}>
+                              모션: {group}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
+
+            {/* Section 4: Storage Overview & Orphan Cleanup */}
+            <section className="kora-glass-card flex flex-wrap items-center justify-between gap-3 rounded-2xl p-4">
+              <div className="flex items-center gap-3">
+                <HardDrive className="h-5 w-5 shrink-0" style={{ color: 'var(--kora-accent-text)' }} />
+                <div>
+                  <p className="text-[14px] font-semibold tabular-nums" style={{ color: 'var(--kora-text)' }}>
+                    전체 사용 용량 {formatMegabytes(storageSummary.totalBytes)}
+                  </p>
+                  <p className="text-xs tabular-nums" style={{ color: 'var(--kora-text-muted)' }}>
+                    재사용 대기 보관함 {storageSummary.freelistCount}칸 · 미사용 항목 {storageSummary.orphanCount}건
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() =>
+                  onRequestConfirm({
+                    title: '미사용 저장 공간 일괄 정리',
+                    description:
+                      '연결이 끊어진 보관 칸과 미사용 데이터를 모두 0바이트로 덮어써 용량을 회수합니다. 진행할까요?',
+                    confirmLabel: '일괄 정리 실행',
+                    onConfirm: async () => {
+                      const res = await storage.cleanupOrphanedStorage();
+                      await onPacksChanged();
+                      onToast(
+                        `미사용 항목 ${res.reclaimedKeys.length}건, ${formatMegabytes(res.reclaimedBytes)}를 정리했습니다.`,
+                        'success'
+                      );
+                    },
+                  })
+                }
+                className="kora-btn-danger-soft inline-flex items-center gap-1.5 rounded-xl px-3.5 text-xs"
+              >
+                <Trash2 className="h-4 w-4" />
+                미사용 공간 정리
+              </button>
+            </section>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};

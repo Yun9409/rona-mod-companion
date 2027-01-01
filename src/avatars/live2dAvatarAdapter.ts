@@ -1,0 +1,223 @@
+import type { AvatarPackRecord } from '../types/companion.ts';
+import type { AvatarAdapter, AvatarMountContext, AvatarRuntimeStatus } from './avatarAdapter.ts';
+import { parseLive2dZipBytes } from './live2dPackParser.ts';
+import type { Live2dWebglRenderer } from './live2dWebglRenderer.ts';
+
+export class Live2dAvatarAdapter implements AvatarAdapter {
+  readonly type = 'live2d' as const;
+
+  private container: HTMLElement | null = null;
+  private renderer: Live2dWebglRenderer | null = null;
+  private pack: AvatarPackRecord | null = null;
+  private fallbackObjectUrl: string | null = null;
+  private fallbackImg: HTMLImageElement | null = null;
+  private manualPaused = false;
+  private disposed = false;
+
+  private readonly handleVisibilityChange = () => {
+    const hidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
+    if (hidden) {
+      this.renderer?.pause();
+      if (this.fallbackImg) this.fallbackImg.classList.add('companion-breathe-paused');
+    } else if (!this.manualPaused) {
+      this.renderer?.resume();
+      if (this.fallbackImg) this.fallbackImg.classList.remove('companion-breathe-paused');
+    }
+  };
+
+  async mount(
+    container: HTMLElement,
+    pack: AvatarPackRecord,
+    context: AvatarMountContext
+  ): Promise<AvatarRuntimeStatus> {
+    this.dispose();
+    this.disposed = false;
+    this.container = container;
+    this.pack = pack;
+    container.innerHTML = '';
+
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', this.handleVisibilityChange);
+    }
+
+    // Check if user has registered local live2dcubismcore.min.js
+    const coreBytes = await context.readCubismCoreBytes();
+    if (this.disposed) return { mode: 'empty' };
+
+    if (!coreBytes || coreBytes.byteLength === 0) {
+      await this.mountThumbnailFallback(container, pack, context);
+      return {
+        mode: 'fallback-thumbnail',
+        needsCubismCore: true,
+        message:
+          'Live2D 코어 파일이 아직 등록되지 않아 썸네일로 표시 중입니다. 설정에서 공식 웹 SDK의 live2dcubismcore.min.js를 1회 등록해 주세요.',
+      };
+    }
+
+    if (!pack.archiveBlobKey) {
+      await this.mountThumbnailFallback(container, pack, context);
+      return {
+        mode: 'error',
+        message: 'Live2D 압축 팩 데이터를 찾을 수 없습니다.',
+      };
+    }
+
+    const archiveRec = await context.readBlobBytes(pack.archiveBlobKey);
+    if (!archiveRec || this.disposed) {
+      await this.mountThumbnailFallback(container, pack, context);
+      return {
+        mode: 'error',
+        message: 'Live2D 아바타 팩을 불러오지 못했습니다.',
+      };
+    }
+
+    try {
+      const parsed = parseLive2dZipBytes(archiveRec.bytes);
+      // Lazy-load WebGL renderer only when Live2D model actually mounts with Cubism Core
+      const webglModule = await import('./live2dWebglRenderer.ts');
+      const core = await webglModule.ensureCubismCoreLoaded(async () => coreBytes);
+      if (!core || this.disposed) {
+        await this.mountThumbnailFallback(container, pack, context);
+        return {
+          mode: 'fallback-thumbnail',
+          needsCubismCore: true,
+          message: 'Live2D 코어를 불러오지 못해 썸네일로 표시 중입니다.',
+        };
+      }
+
+      this.renderer = await webglModule.Live2dWebglRenderer.create({
+        container,
+        core,
+        files: parsed.files,
+        metadata: parsed.metadata,
+        moodBindings: pack.moodBindings ?? parsed.suggestedMoodBindings,
+        powerSave30Fps: context.settings.powerSave30Fps,
+        maxDpr: context.settings.maxDpr,
+        autoBlink: context.settings.autoBlink,
+        idleEyeMovement: context.settings.idleEyeMovement,
+      });
+
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        this.renderer.pause();
+      }
+
+      return { mode: 'ready' };
+    } catch (err) {
+      await this.mountThumbnailFallback(container, pack, context);
+      return {
+        mode: 'fallback-thumbnail',
+        message:
+          err instanceof Error
+            ? `실시간 렌더링 대신 썸네일로 표시합니다: ${err.message}`
+            : '실시간 렌더링 대신 썸네일로 표시합니다.',
+      };
+    }
+  }
+
+  private async mountThumbnailFallback(
+    container: HTMLElement,
+    pack: AvatarPackRecord,
+    context: AvatarMountContext
+  ): Promise<void> {
+    if (this.disposed) return;
+    container.innerHTML = '';
+
+    let thumbBytes: Uint8Array | null = null;
+    let thumbMime = pack.thumbnailMimeType || 'image/png';
+
+    if (pack.thumbnailBlobKey) {
+      const rec = await context.readBlobBytes(pack.thumbnailBlobKey);
+      if (rec) {
+        thumbBytes = rec.bytes;
+        thumbMime = rec.mimeType || thumbMime;
+      }
+    }
+
+    if (this.disposed) return;
+
+    const wrap = document.createElement('div');
+    wrap.className = 'relative flex h-full w-full items-end justify-center overflow-hidden select-none';
+    wrap.style.pointerEvents = 'none';
+
+    if (thumbBytes && thumbBytes.byteLength > 0) {
+      const url = URL.createObjectURL(new Blob([thumbBytes.slice()], { type: thumbMime }));
+      this.fallbackObjectUrl = url;
+      const img = document.createElement('img');
+      img.src = url;
+      img.alt = pack.name;
+      img.draggable = false;
+      img.className = 'companion-breathe';
+      img.style.maxHeight = '86%';
+      img.style.maxWidth = '88%';
+      img.style.objectFit = 'contain';
+      img.style.borderRadius = '18px';
+      img.style.filter = 'drop-shadow(0 18px 34px rgba(15, 23, 42, 0.28))';
+      this.fallbackImg = img;
+      wrap.appendChild(img);
+    }
+
+    container.appendChild(wrap);
+  }
+
+  setMood(moodKey: string): void {
+    const motionGroups = this.pack?.live2dMeta?.motionGroups ?? {};
+    this.renderer?.setMood(moodKey, motionGroups);
+  }
+
+  setSpeaking(active: boolean): void {
+    this.renderer?.setSpeaking(active);
+  }
+
+  setAudioLipSyncLevel(level: number): void {
+    this.renderer?.setAudioLipSyncLevel(level);
+  }
+
+  setAutoBlink(enabled: boolean): void {
+    this.renderer?.setAutoBlink(enabled);
+  }
+
+  setLookAt(x: number, y: number): void {
+    this.renderer?.setLookAt(x, y);
+  }
+
+  setIdleEyeMovement(enabled: boolean): void {
+    this.renderer?.setIdleEyeMovement(enabled);
+  }
+
+  updateRenderOptions(opts: { powerSave30Fps?: boolean; maxDpr?: number }): void {
+    this.renderer?.updateRenderOptions(opts);
+  }
+
+  pause(): void {
+    this.manualPaused = true;
+    this.renderer?.pause();
+    if (this.fallbackImg) this.fallbackImg.classList.add('companion-breathe-paused');
+  }
+
+  resume(): void {
+    this.manualPaused = false;
+    if (typeof document === 'undefined' || document.visibilityState !== 'hidden') {
+      this.renderer?.resume();
+      if (this.fallbackImg) this.fallbackImg.classList.remove('companion-breathe-paused');
+    }
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', this.handleVisibilityChange);
+    }
+    this.renderer?.dispose();
+    this.renderer = null;
+    if (this.fallbackObjectUrl) {
+      URL.revokeObjectURL(this.fallbackObjectUrl);
+      this.fallbackObjectUrl = null;
+    }
+    this.fallbackImg = null;
+    if (this.container) {
+      this.container.innerHTML = '';
+      this.container = null;
+    }
+    this.pack = null;
+  }
+}

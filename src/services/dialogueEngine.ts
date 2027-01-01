@@ -1,0 +1,442 @@
+import {
+  BUILT_IN_MOODS,
+  type CompanionCharacter,
+  type CompanionLlmRuntime,
+  type DialogueMessage,
+  type MoodKey,
+} from '../types/companion.ts';
+
+export interface ParsedCompanionReply {
+  text: string;
+  mood: MoodKey;
+  innerThought?: string;
+  segments: string[];
+  parseMode: 'json' | 'tag' | 'fallback';
+}
+
+const MOOD_SYNONYMS: Record<string, string> = {
+  neutral: 'neutral',
+  normal: 'neutral',
+  calm: 'neutral',
+  default: 'neutral',
+  기본: 'neutral',
+  평온: 'neutral',
+  happy: 'happy',
+  joy: 'happy',
+  smile: 'happy',
+  excited: 'happy',
+  기쁨: 'happy',
+  행복: 'happy',
+  웃음: 'happy',
+  shy: 'shy',
+  blush: 'shy',
+  embarrassed: 'shy',
+  bashful: 'shy',
+  수줍음: 'shy',
+  수줍: 'shy',
+  부끄러움: 'shy',
+  surprised: 'surprised',
+  surprise: 'surprised',
+  shocked: 'surprised',
+  amazed: 'surprised',
+  놀람: 'surprised',
+  깜짝: 'surprised',
+  sad: 'sad',
+  sorrow: 'sad',
+  cry: 'sad',
+  melancholy: 'sad',
+  슬픔: 'sad',
+  우울: 'sad',
+  angry: 'angry',
+  mad: 'angry',
+  annoyed: 'angry',
+  pout: 'angry',
+  화남: 'angry',
+  분노: 'angry',
+  짜증: 'angry',
+};
+
+function stripModelThinkingTags(input: string): string {
+  return input.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+}
+
+export function normalizeMoodKey(rawMood: unknown, allowedMoods?: string[]): MoodKey {
+  if (typeof rawMood !== 'string') return 'neutral';
+  const cleaned = rawMood.trim().toLowerCase();
+  if (!cleaned) return 'neutral';
+
+  const allowedSet = new Set<string>(
+    (allowedMoods && allowedMoods.length > 0
+      ? allowedMoods
+      : BUILT_IN_MOODS.map((m) => m.key)
+    ).map((m) => m.trim().toLowerCase())
+  );
+
+  if (allowedSet.has(cleaned)) {
+    return cleaned;
+  }
+
+  const mapped = MOOD_SYNONYMS[cleaned];
+  if (mapped && (allowedSet.has(mapped) || !allowedMoods || allowedMoods.length === 0)) {
+    return mapped;
+  }
+
+  // Allow custom keys that contain valid slug characters when no strict allowlist rejects them
+  if (!allowedMoods && /^[a-z0-9가-힣_-]{1,24}$/i.test(cleaned)) {
+    return cleaned;
+  }
+
+  return 'neutral';
+}
+
+export function splitDialogueIntoQueue(rawText: string, maxSegments = 4): string[] {
+  const normalized = rawText.replace(/\r\n/g, '\n').trim();
+  if (!normalized) return [];
+
+  const limit = Math.max(1, Math.min(4, maxSegments));
+  if (normalized.length <= 68 && !normalized.includes('\n')) {
+    return [normalized];
+  }
+
+  // Step 1: Split into paragraphs first
+  const paragraphs = normalized
+    .split(/\n{2,}|\n/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+
+  // Step 2: Break paragraphs into sentence units
+  const units: string[] = [];
+  for (const para of paragraphs) {
+    if (para.length <= 72) {
+      units.push(para);
+      continue;
+    }
+    const matches = para.match(/[^.!?。！？…]+(?:[.!?。！？…]+["'”’)\]]*|$)/g);
+    if (!matches || matches.length <= 1) {
+      units.push(para);
+    } else {
+      for (const sentence of matches) {
+        const trimmed = sentence.trim();
+        if (trimmed) units.push(trimmed);
+      }
+    }
+  }
+
+  if (units.length <= 1) {
+    // Long single sentence without punctuation: split softly on comma/clause if very long
+    if (normalized.length > 130) {
+      const mid = Math.floor(normalized.length / 2);
+      const breakIdx = normalized.indexOf(' ', mid);
+      if (breakIdx > 24 && breakIdx < normalized.length - 16) {
+        return [normalized.slice(0, breakIdx).trim(), normalized.slice(breakIdx).trim()];
+      }
+    }
+    return [normalized];
+  }
+
+  // Step 3: Merge very short adjacent sentences so beats feel natural (target 2~4 segments)
+  const merged: string[] = [];
+  for (const unit of units) {
+    if (merged.length === 0) {
+      merged.push(unit);
+      continue;
+    }
+    const prev = merged[merged.length - 1];
+    if (prev.length < 28 && prev.length + unit.length + 1 <= 92) {
+      merged[merged.length - 1] = `${prev} ${unit}`;
+    } else {
+      merged.push(unit);
+    }
+  }
+
+  // Step 4: Cap segment count to maxSegments (2~4) by balancing trailing items
+  while (merged.length > limit) {
+    // Find shortest adjacent pair to combine
+    let bestIdx = 0;
+    let bestLen = Infinity;
+    for (let i = 0; i < merged.length - 1; i++) {
+      const len = merged[i].length + merged[i + 1].length;
+      if (len < bestLen) {
+        bestLen = len;
+        bestIdx = i;
+      }
+    }
+    merged.splice(bestIdx, 2, `${merged[bestIdx]} ${merged[bestIdx + 1]}`);
+  }
+
+  return merged;
+}
+
+function tryExtractJsonCandidate(text: string): Record<string, unknown> | null {
+  const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const candidates: string[] = [];
+  if (fenced?.[1]) {
+    candidates.push(fenced[1].trim());
+  }
+  const trimmed = text.trim();
+  if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+    candidates.push(trimmed);
+  } else {
+    const firstBrace = trimmed.indexOf('{');
+    const lastBrace = trimmed.lastIndexOf('}');
+    if (firstBrace !== -1 && lastBrace > firstBrace) {
+      candidates.push(trimmed.slice(firstBrace, lastBrace + 1));
+    }
+  }
+
+  for (const candidate of candidates) {
+    try {
+      const parsed = JSON.parse(candidate) as unknown;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>;
+      }
+    } catch {
+      // Try next candidate
+    }
+  }
+  return null;
+}
+
+/**
+ * 3-stage safe parser:
+ * 1) Structured JSON ({ mood, text, innerThought?, segments? })
+ * 2) Inline tags ([mood:happy], [thought:...], <thought>...</thought>)
+ * 3) Raw text fallback with mood='neutral'
+ */
+export function parseCompanionResponse(rawOutput: string, allowedMoods?: string[]): ParsedCompanionReply {
+  const cleanedRaw = stripModelThinkingTags(String(rawOutput ?? ''));
+  if (!cleanedRaw) {
+    return {
+      text: '...',
+      mood: 'neutral',
+      segments: ['...'],
+      parseMode: 'fallback',
+    };
+  }
+
+  // Stage 1: Structured JSON
+  const jsonObj = tryExtractJsonCandidate(cleanedRaw);
+  if (jsonObj) {
+    const rawSegments = Array.isArray(jsonObj.segments)
+      ? jsonObj.segments
+          .filter((item): item is string => typeof item === 'string')
+          .map((item) => item.trim())
+          .filter(Boolean)
+      : [];
+
+    const rawDialogue =
+      typeof jsonObj.text === 'string'
+        ? jsonObj.text.trim()
+        : typeof jsonObj.reply === 'string'
+          ? jsonObj.reply.trim()
+          : typeof jsonObj.dialogue === 'string'
+            ? jsonObj.dialogue.trim()
+            : typeof jsonObj.message === 'string'
+              ? jsonObj.message.trim()
+              : rawSegments.join(' ');
+
+    if (rawDialogue) {
+      const mood = normalizeMoodKey(jsonObj.mood ?? jsonObj.emotion, allowedMoods);
+      const rawThought = jsonObj.innerThought ?? jsonObj.inner_thought ?? jsonObj.thought;
+      const innerThought = typeof rawThought === 'string' && rawThought.trim() ? rawThought.trim() : undefined;
+      const segments =
+        rawSegments.length >= 1 && rawSegments.length <= 4
+          ? rawSegments
+          : splitDialogueIntoQueue(rawDialogue, 4);
+
+      return {
+        text: rawDialogue,
+        mood,
+        ...(innerThought ? { innerThought } : {}),
+        segments: segments.length > 0 ? segments : [rawDialogue],
+        parseMode: 'json',
+      };
+    }
+  }
+
+  // Stage 2: Inline mood / thought tags
+  let working = cleanedRaw;
+  let detectedMood: MoodKey | null = null;
+  let detectedThought: string | undefined;
+
+  const moodTagRegex = /\[(?:mood|emotion)\s*:\s*([^\]\r\n]+)\]/gi;
+  let moodMatch: RegExpExecArray | null;
+  while ((moodMatch = moodTagRegex.exec(working)) !== null) {
+    detectedMood = normalizeMoodKey(moodMatch[1], allowedMoods);
+  }
+  working = working.replace(moodTagRegex, '').trim();
+
+  const bracketThoughtRegex = /\[(?:thought|innerThought|inner_thought|속마음)\s*:\s*([^\]]+)\]/gi;
+  const bracketThoughtMatch = bracketThoughtRegex.exec(working);
+  if (bracketThoughtMatch?.[1]?.trim()) {
+    detectedThought = bracketThoughtMatch[1].trim();
+  }
+  working = working.replace(bracketThoughtRegex, '').trim();
+
+  const xmlThoughtRegex = /<thought>([\s\S]*?)<\/thought>/gi;
+  const xmlThoughtMatch = xmlThoughtRegex.exec(working);
+  if (!detectedThought && xmlThoughtMatch?.[1]?.trim()) {
+    detectedThought = xmlThoughtMatch[1].trim();
+  }
+  working = working.replace(xmlThoughtRegex, '').trim();
+
+  if (detectedMood !== null || detectedThought !== undefined) {
+    const safeText = working || cleanedRaw;
+    const segments = splitDialogueIntoQueue(safeText, 4);
+    return {
+      text: safeText,
+      mood: detectedMood ?? 'neutral',
+      ...(detectedThought ? { innerThought: detectedThought } : {}),
+      segments: segments.length > 0 ? segments : [safeText],
+      parseMode: 'tag',
+    };
+  }
+
+  // Stage 3: Safe raw fallback
+  const segments = splitDialogueIntoQueue(cleanedRaw, 4);
+  return {
+    text: cleanedRaw,
+    mood: 'neutral',
+    segments: segments.length > 0 ? segments : [cleanedRaw],
+    parseMode: 'fallback',
+  };
+}
+
+export function buildCompanionSystemPrompt(params: {
+  character: CompanionCharacter;
+  availableMoods: string[];
+  showInnerThought: boolean;
+  memorySnippets?: string[];
+}): string {
+  const moods =
+    params.availableMoods.length > 0
+      ? params.availableMoods
+      : BUILT_IN_MOODS.map((m) => m.key);
+
+  const blocks: string[] = [
+    `당신은 '${params.character.name}' 역할로 사용자와 1대1 대화를 나누는 동반자 캐릭터입니다.`,
+    '자연스러운 한국어로 몰입감 있게 대답하며, 메타 설명이나 시스템 지침을 언급하지 마세요.',
+  ];
+
+  if (params.character.description.trim()) {
+    blocks.push(`[캐릭터 소개]\n${params.character.description.trim()}`);
+  }
+  if (params.character.personality.trim()) {
+    blocks.push(`[성격과 말투]\n${params.character.personality.trim()}`);
+  }
+  if (params.character.scenario.trim()) {
+    blocks.push(`[현재 상황]\n${params.character.scenario.trim()}`);
+  }
+  if (params.character.systemPrompt?.trim()) {
+    blocks.push(`[추가 지침]\n${params.character.systemPrompt.trim()}`);
+  }
+  if (params.memorySnippets && params.memorySnippets.length > 0) {
+    blocks.push(`[참고 기억]\n${params.memorySnippets.map((line) => `- ${line}`).join('\n')}`);
+  }
+
+  if (params.showInnerThought) {
+    blocks.push(
+      `[응답 형식]\n가능하면 아래 JSON 형식으로만 답하세요.\n{"mood":"${moods[0]}","text":"대사 내용","innerThought":"짧은 속마음 한 문장"}\n사용 가능한 mood 값: ${moods.join(', ')}\nJSON 작성이 어렵다면 맨 앞에 [mood:표정키] 태그를 붙여 대사를 작성하세요.`
+    );
+  } else {
+    blocks.push(
+      `[응답 형식]\n가능하면 아래 JSON 형식으로만 답하세요.\n{"mood":"${moods[0]}","text":"대사 내용"}\n사용 가능한 mood 값: ${moods.join(', ')}\nJSON 작성이 어렵다면 맨 앞에 [mood:표정키] 태그를 붙여 대사를 작성하세요.`
+    );
+  }
+
+  return blocks.join('\n\n');
+}
+
+export interface RunCompanionTurnParams {
+  character: CompanionCharacter;
+  history: DialogueMessage[];
+  userInput: string;
+  availableMoods: string[];
+  showInnerThought: boolean;
+  memorySnippets?: string[];
+  runtime: CompanionLlmRuntime;
+  temperature: number;
+  maxTokens: number;
+  useStreaming: boolean;
+  signal?: AbortSignal;
+  onStreamPreview?: (previewText: string, requestId?: string) => void;
+}
+
+export interface RunCompanionTurnResult {
+  rawText: string;
+  parsed: ParsedCompanionReply;
+  model: string;
+  runtime: string;
+  requestId?: string;
+}
+
+export async function runCompanionDialogueTurn(
+  params: RunCompanionTurnParams
+): Promise<RunCompanionTurnResult> {
+  if (typeof window === 'undefined' || !window.rona?.llm) {
+    throw new Error('대화 엔진에 연결할 수 없는 환경입니다.');
+  }
+
+  const system = buildCompanionSystemPrompt({
+    character: params.character,
+    availableMoods: params.availableMoods,
+    showInnerThought: params.showInnerThought,
+    memorySnippets: params.memorySnippets,
+  });
+
+  const recentHistory = params.history.slice(-18).map((msg) => ({
+    role: msg.role,
+    content: msg.text,
+  }));
+
+  const messages = [...recentHistory, { role: 'user' as const, content: params.userInput }];
+
+  if (params.useStreaming && typeof window.rona.llm.stream === 'function') {
+    const handle = window.rona.llm.stream({
+      system,
+      messages,
+      runtime: params.runtime,
+      temperature: params.temperature,
+      maxTokens: params.maxTokens,
+      signal: params.signal,
+    });
+
+    let accumulated = '';
+    for await (const chunk of handle) {
+      if (typeof chunk.text === 'string' && chunk.text.length >= accumulated.length) {
+        accumulated = chunk.text;
+      } else if (typeof chunk.delta === 'string') {
+        accumulated += chunk.delta;
+      }
+      if (accumulated) {
+        params.onStreamPreview?.(accumulated, handle.requestId);
+      }
+    }
+
+    const finalRes = await handle.result;
+    const rawText = finalRes?.text || accumulated;
+    return {
+      rawText,
+      parsed: parseCompanionResponse(rawText, params.availableMoods),
+      model: finalRes?.model || '',
+      runtime: finalRes?.runtime || params.runtime,
+      requestId: handle.requestId,
+    };
+  }
+
+  const res = await window.rona.llm.chat({
+    system,
+    messages,
+    runtime: params.runtime,
+    temperature: params.temperature,
+    maxTokens: params.maxTokens,
+    signal: params.signal,
+  });
+
+  return {
+    rawText: res.text,
+    parsed: parseCompanionResponse(res.text, params.availableMoods),
+    model: res.model || '',
+    runtime: res.runtime || params.runtime,
+  };
+}
