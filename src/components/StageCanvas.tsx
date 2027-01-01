@@ -323,6 +323,7 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
         adapter.setMoodIntensity?.(effectiveIntensity);
         adapter.setAutoBlink(settings.autoBlink);
         adapter.setIdleEyeMovement(settings.idleEyeMovement);
+        adapter.setPhysicsEnabled?.(settings.physicsEnabled);
         if (adapter.setViewerTransform) {
           adapter.setViewerTransform(viewerTransformRef.current);
           if (mountEl) mountEl.style.transform = '';
@@ -383,6 +384,7 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
     if (!adapter) return;
     adapter.setAutoBlink(settings.autoBlink);
     adapter.setIdleEyeMovement(settings.idleEyeMovement);
+    adapter.setPhysicsEnabled?.(settings.physicsEnabled);
     if (!settings.pointerLookAt) {
       adapter.setLookAt(0, 0);
     }
@@ -398,6 +400,7 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
   }, [
     settings.autoBlink,
     settings.idleEyeMovement,
+    settings.physicsEnabled,
     settings.pointerLookAt,
     settings.lipSyncEnabled,
     settings.powerSave30Fps,

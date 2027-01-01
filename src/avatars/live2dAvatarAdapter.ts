@@ -117,6 +117,7 @@ export class Live2dAvatarAdapter implements AvatarAdapter {
         maxDpr: context.settings.maxDpr,
         autoBlink: context.settings.autoBlink,
         idleEyeMovement: context.settings.idleEyeMovement,
+        physicsEnabled: context.settings.physicsEnabled,
       });
 
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
@@ -223,6 +224,10 @@ export class Live2dAvatarAdapter implements AvatarAdapter {
 
   setIdleEyeMovement(enabled: boolean): void {
     this.renderer?.setIdleEyeMovement(enabled);
+  }
+
+  setPhysicsEnabled(enabled: boolean): void {
+    this.renderer?.setPhysicsEnabled(enabled);
   }
 
   setViewerTransform(transform: AvatarViewerTransform): void {

@@ -401,6 +401,23 @@ export const StageSettingsModal: React.FC<StageSettingsModalProps> = ({
               <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5" style={{ borderColor: 'var(--kora-border)' }}>
                 <div>
                   <p className="text-[14px]" style={{ color: 'var(--kora-text)' }}>
+                    아바타 물리 효과
+                  </p>
+                  <p className="text-xs" style={{ color: 'var(--kora-text-muted)' }}>
+                    머리카락과 의상의 흔들림을 실시간으로 계산합니다. 끄면 기본 중립 자세로 고정됩니다.
+                  </p>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={settings.physicsEnabled}
+                  onChange={(e) => onUpdateSettings({ physicsEnabled: e.target.checked })}
+                  className="h-5 w-5 shrink-0"
+                />
+              </label>
+
+              <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5" style={{ borderColor: 'var(--kora-border)' }}>
+                <div>
+                  <p className="text-[14px]" style={{ color: 'var(--kora-text)' }}>
                     포인터 시선 추적
                   </p>
                   <p className="text-xs" style={{ color: 'var(--kora-text-muted)' }}>

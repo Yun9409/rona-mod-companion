@@ -26,6 +26,12 @@ import {
   verifyMocConsistency,
 } from '../src/avatars/live2dWebglRenderer.ts';
 import {
+  Live2dPhysicsSolver,
+  directionToRadian,
+  normalizePhysicsParameterValue,
+  parsePhysics3JsonText,
+} from '../src/avatars/live2dPhysicsSolver.ts';
+import {
   buildAutoLive2dQuickActions,
   parseCdi3JsonText,
   parseVtubeJsonText,
@@ -520,7 +526,7 @@ test('manifest.json: enforces 6 minimal permissions and excludes models permissi
 
   assert.equal(manifest.schemaVersion, '1.0');
   assert.equal(manifest.id, 'rona-mod-companion');
-  assert.equal(manifest.version, '1.3.0');
+  assert.equal(manifest.version, '1.3.1');
   assert.equal(manifest.entry, 'index.html');
   assert.equal(manifest.mode, 'workspace-tile');
   assert.equal(manifest.repo, 'Yun9409/rona-mod-companion');
@@ -1467,4 +1473,148 @@ test('dialogueEngine & textureOptimizer: intensity 0.0..1.0 clamping, auxiliary 
     'hero/textures/tex_00.webp',
     'hero/textures/tex_01.webp',
   ]);
+});
+
+test('live2dPhysicsSolver: resting gravity converges to 0 without hair flip, sway stays bounded, and reset/reflect work', () => {
+  assert.equal(DEFAULT_STAGE_SETTINGS.physicsEnabled, true);
+  assert.equal(directionToRadian(0, 1, 0, 1), 0);
+  assert.ok(Math.abs(directionToRadian(0, 1, 1, 0) + Math.PI / 2) < 1e-6);
+  assert.equal(normalizePhysicsParameterValue(0, -30, 30, -10, 10, 0, false), 0);
+
+  // Hiyori-equivalent multi-chain physics3.json: front bangs (2 vertices) + cascaded side hair (8 vertices)
+  const hiyoriLikePhysics = {
+    Version: 3,
+    Meta: {
+      PhysicsSettingCount: 2,
+      EffectiveForces: {
+        Gravity: { X: 0, Y: -1 },
+        Wind: { X: 0, Y: 0 },
+      },
+    },
+    PhysicsSettings: [
+      {
+        Id: 'FrontHair',
+        Input: [
+          { Source: { Target: 'Parameter', Id: 'ParamAngleX' }, Weight: 60, Type: 'X', Reflect: false },
+          { Source: { Target: 'Parameter', Id: 'ParamAngleZ' }, Weight: 60, Type: 'Angle', Reflect: false },
+          { Source: { Target: 'Parameter', Id: 'ParamBodyAngleX' }, Weight: 40, Type: 'X', Reflect: false },
+        ],
+        Output: [
+          { Destination: { Target: 'Parameter', Id: 'ParamHairFront' }, VertexIndex: 1, Scale: 1.522, Weight: 100, Type: 'Angle', Reflect: false },
+          { Destination: { Target: 'Parameter', Id: 'ParamHairFrontReflect' }, VertexIndex: 1, Scale: 1.522, Weight: 100, Type: 'Angle', Reflect: true },
+        ],
+        Vertices: [
+          { Position: { X: 0, Y: 0 }, Mobility: 1, Delay: 1, Acceleration: 1, Radius: 0 },
+          { Position: { X: 0, Y: 3 }, Mobility: 0.95, Delay: 0.9, Acceleration: 1.5, Radius: 3 },
+        ],
+        Normalization: {
+          Position: { Minimum: -10, Default: 0, Maximum: 10 },
+          Angle: { Minimum: -10, Default: 0, Maximum: 10 },
+        },
+      },
+      {
+        Id: 'SideHairChain',
+        Input: [
+          { Source: { Target: 'Parameter', Id: 'ParamAngleX' }, Weight: 60, Type: 'X', Reflect: false },
+          { Source: { Target: 'Parameter', Id: 'ParamAngleZ' }, Weight: 60, Type: 'Angle', Reflect: false },
+        ],
+        Output: [1, 2, 3, 4, 5, 6, 7].map((idx) => ({
+          Destination: { Target: 'Parameter', Id: `ParamSideHair${idx}` },
+          VertexIndex: idx,
+          Scale: idx <= 2 ? 5 : idx === 3 ? 10 : idx === 4 ? 20 : idx === 5 ? 25 : 30,
+          Weight: 100,
+          Type: 'Angle',
+          Reflect: false,
+        })),
+        Vertices: Array.from({ length: 8 }, (_, idx) => ({
+          Position: { X: 0, Y: idx * 15 },
+          Mobility: idx === 0 ? 1 : 0.9,
+          Delay: idx === 0 ? 1 : 0.85,
+          Acceleration: idx === 0 ? 1 : 1.2,
+          Radius: 15,
+        })),
+        Normalization: {
+          Position: { Minimum: -10, Default: 0, Maximum: 10 },
+          Angle: { Minimum: -10, Default: 0, Maximum: 10 },
+        },
+      },
+    ],
+  };
+
+  const rig = parsePhysics3JsonText(JSON.stringify(hiyoriLikePhysics));
+  assert.ok(rig);
+  assert.equal(rig.settings.length, 2);
+
+  const ids = [
+    'ParamAngleX',
+    'ParamAngleZ',
+    'ParamBodyAngleX',
+    'ParamHairFront',
+    'ParamHairFrontReflect',
+    'ParamSideHair1',
+    'ParamSideHair2',
+    'ParamSideHair3',
+    'ParamSideHair4',
+    'ParamSideHair5',
+    'ParamSideHair6',
+    'ParamSideHair7',
+  ];
+  const mins = new Float32Array([-30, -30, -10, -1, -1, -30, -30, -30, -30, -30, -30, -30]);
+  const maxs = new Float32Array([30, 30, 10, 1, 1, 30, 30, 30, 30, 30, 30, 30]);
+  const defs = new Float32Array(ids.length);
+  const vals = new Float32Array(ids.length);
+  const idxMap = new Map(ids.map((id, i) => [id, i]));
+  const store = { count: ids.length, ids, minimumValues: mins, maximumValues: maxs, defaultValues: defs, values: vals };
+
+  const solver = new Live2dPhysicsSolver(rig);
+
+  // 1) At rest (gravity only) across 180 frames + tab-resume spike (dt=10s): all outputs stay near 0 and never flip upward
+  for (let frame = 0; frame < 180; frame++) {
+    vals.fill(0);
+    const dt = frame === 90 ? 10.0 : 1 / 30;
+    solver.evaluate(store, idxMap, dt);
+    for (let i = 3; i < ids.length; i++) {
+      assert.ok(Number.isFinite(vals[i]), `Output ${ids[i]} must be finite`);
+      assert.ok(Math.abs(vals[i]) < 1e-4, `Resting output ${ids[i]} drifted to ${vals[i]}`);
+    }
+    // Vertices must stay hanging along +Y (never inverted upward to -Y)
+    for (const setting of solver.rig.settings) {
+      for (let v = 1; v < setting.particles.length; v++) {
+        assert.ok(setting.particles[v].y > setting.particles[v - 1].y);
+      }
+    }
+  }
+
+  // 2) Active head tilt produces bounded natural sway with Reflect sign inversion, then settles back to ~0
+  let peakFront = 0;
+  let peakSide7 = 0;
+  for (let frame = 0; frame < 60; frame++) {
+    vals.fill(0);
+    vals[idxMap.get('ParamAngleX')] = Math.sin(frame / 10) * 20;
+    vals[idxMap.get('ParamAngleZ')] = Math.sin(frame / 10) * 10;
+    solver.evaluate(store, idxMap, 1 / 30);
+    const front = vals[idxMap.get('ParamHairFront')];
+    const frontRef = vals[idxMap.get('ParamHairFrontReflect')];
+    const side7 = vals[idxMap.get('ParamSideHair7')];
+    assert.ok(Math.abs(front + frontRef) < 1e-5, 'Reflect must negate output');
+    peakFront = Math.max(peakFront, Math.abs(front));
+    peakSide7 = Math.max(peakSide7, Math.abs(side7));
+  }
+  assert.ok(peakFront > 0.05 && peakFront < 0.9, `Front hair sway should be natural (got ${peakFront})`);
+  assert.ok(peakSide7 > 0.5 && peakSide7 < 20, `Side hair tip sway should stay bounded (got ${peakSide7})`);
+
+  // Return inputs to 0 -> must damp smoothly back near 0
+  for (let frame = 0; frame < 240; frame++) {
+    vals.fill(0);
+    solver.evaluate(store, idxMap, 1 / 30);
+  }
+  for (let i = 3; i < ids.length; i++) {
+    assert.ok(Math.abs(vals[i]) < 0.01, `Settled output ${ids[i]} did not converge near 0: ${vals[i]}`);
+  }
+
+  // 3) Reset clears state immediately
+  solver.reset();
+  vals.fill(0);
+  solver.evaluate(store, idxMap, 1 / 60);
+  assert.equal(vals[idxMap.get('ParamHairFront')], 0);
 });

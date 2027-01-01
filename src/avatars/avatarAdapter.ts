@@ -573,6 +573,7 @@ export interface AvatarAdapter {
   setAutoBlink(enabled: boolean): void;
   setLookAt(x: number, y: number): void;
   setIdleEyeMovement(enabled: boolean): void;
+  setPhysicsEnabled?(enabled: boolean): void;
   triggerInteractionPulse?(zone: AvatarTouchZone, mood: TouchReactionMood): void;
   triggerGestureReaction?(gesture: AvatarGestureKind, region: AvatarHitRegion, mood: MoodKey): void;
   setPettingState?(active: boolean, x?: number, y?: number): void;

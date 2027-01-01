@@ -13,6 +13,10 @@ import {
   type AvatarTouchZone,
   type TouchReactionMood,
 } from './avatarAdapter.ts';
+import {
+  Live2dPhysicsSolver,
+  parsePhysics3JsonBytes,
+} from './live2dPhysicsSolver.ts';
 
 export interface CubismCoreParameters {
   count: number;
@@ -118,57 +122,6 @@ interface QueuedMotionEntry {
   priority: number;
   loop: boolean;
   startedAt: number;
-}
-
-interface PhysicsParticle {
-  initialX: number;
-  initialY: number;
-  x: number;
-  y: number;
-  lastX: number;
-  lastY: number;
-  vx: number;
-  vy: number;
-  mobility: number;
-  delay: number;
-  acceleration: number;
-  radius: number;
-}
-
-interface PhysicsInputEntry {
-  paramId: string;
-  weight: number;
-  type: 'X' | 'Y' | 'Angle';
-  reflect: boolean;
-}
-
-interface PhysicsOutputEntry {
-  paramId: string;
-  vertexIndex: number;
-  scale: number;
-  weight: number;
-  type: 'X' | 'Y' | 'Angle';
-  reflect: boolean;
-}
-
-interface PhysicsRigSetting {
-  inputs: PhysicsInputEntry[];
-  outputs: PhysicsOutputEntry[];
-  particles: PhysicsParticle[];
-  posMin: number;
-  posMax: number;
-  posDefault: number;
-  angleMin: number;
-  angleMax: number;
-  angleDefault: number;
-}
-
-interface ParsedPhysicsRig {
-  gravityX: number;
-  gravityY: number;
-  windX: number;
-  windY: number;
-  settings: PhysicsRigSetting[];
 }
 
 interface PosePartEntry {
@@ -550,120 +503,6 @@ function evaluateMotionCurve(segments: number[], time: number): number | null {
   return prevValue;
 }
 
-function parsePhysics3Json(rawBytes: Uint8Array): ParsedPhysicsRig | null {
-  try {
-    const json = JSON.parse(new TextDecoder('utf-8').decode(rawBytes)) as {
-      Meta?: {
-        EffectiveForces?: {
-          Gravity?: { X?: number; Y?: number };
-          Wind?: { X?: number; Y?: number };
-        };
-      };
-      PhysicsSettings?: Array<{
-        Input?: Array<{
-          Source?: { Target?: string; Id?: string };
-          Weight?: number;
-          Type?: string;
-          Reflect?: boolean;
-        }>;
-        Output?: Array<{
-          Destination?: { Target?: string; Id?: string };
-          VertexIndex?: number;
-          Scale?: number;
-          Weight?: number;
-          Type?: string;
-          Reflect?: boolean;
-        }>;
-        Vertices?: Array<{
-          Position?: { X?: number; Y?: number };
-          Mobility?: number;
-          Delay?: number;
-          Acceleration?: number;
-          Radius?: number;
-        }>;
-        Normalization?: {
-          Position?: { Minimum?: number; Default?: number; Maximum?: number };
-          Angle?: { Minimum?: number; Default?: number; Maximum?: number };
-        };
-      }>;
-    };
-
-    const settings: PhysicsRigSetting[] = [];
-    for (const rawSetting of json.PhysicsSettings ?? []) {
-      const particles: PhysicsParticle[] = (rawSetting.Vertices ?? []).map((v) => {
-        const px = typeof v.Position?.X === 'number' ? v.Position.X : 0;
-        const py = typeof v.Position?.Y === 'number' ? v.Position.Y : 0;
-        return {
-          initialX: px,
-          initialY: py,
-          x: px,
-          y: py,
-          lastX: px,
-          lastY: py,
-          vx: 0,
-          vy: 0,
-          mobility: typeof v.Mobility === 'number' ? v.Mobility : 1,
-          delay: typeof v.Delay === 'number' && v.Delay > 0.01 ? v.Delay : 1,
-          acceleration: typeof v.Acceleration === 'number' ? v.Acceleration : 1,
-          radius: typeof v.Radius === 'number' ? v.Radius : 0,
-        };
-      });
-      if (particles.length < 2) continue;
-
-      const inputs: PhysicsInputEntry[] = [];
-      for (const inp of rawSetting.Input ?? []) {
-        if (!inp.Source?.Id) continue;
-        const type = inp.Type === 'Y' ? 'Y' : inp.Type === 'Angle' ? 'Angle' : 'X';
-        inputs.push({
-          paramId: inp.Source.Id,
-          weight: typeof inp.Weight === 'number' ? inp.Weight : 100,
-          type,
-          reflect: Boolean(inp.Reflect),
-        });
-      }
-
-      const outputs: PhysicsOutputEntry[] = [];
-      for (const out of rawSetting.Output ?? []) {
-        if (!out.Destination?.Id) continue;
-        const type = out.Type === 'Y' ? 'Y' : out.Type === 'Angle' ? 'Angle' : 'X';
-        outputs.push({
-          paramId: out.Destination.Id,
-          vertexIndex: typeof out.VertexIndex === 'number' ? out.VertexIndex : 1,
-          scale: typeof out.Scale === 'number' ? out.Scale : 1,
-          weight: typeof out.Weight === 'number' ? out.Weight : 100,
-          type,
-          reflect: Boolean(out.Reflect),
-        });
-      }
-
-      if (inputs.length === 0 || outputs.length === 0) continue;
-
-      settings.push({
-        inputs,
-        outputs,
-        particles,
-        posMin: rawSetting.Normalization?.Position?.Minimum ?? -10,
-        posMax: rawSetting.Normalization?.Position?.Maximum ?? 10,
-        posDefault: rawSetting.Normalization?.Position?.Default ?? 0,
-        angleMin: rawSetting.Normalization?.Angle?.Minimum ?? -10,
-        angleMax: rawSetting.Normalization?.Angle?.Maximum ?? 10,
-        angleDefault: rawSetting.Normalization?.Angle?.Default ?? 0,
-      });
-    }
-
-    if (settings.length === 0) return null;
-    return {
-      gravityX: json.Meta?.EffectiveForces?.Gravity?.X ?? 0,
-      gravityY: json.Meta?.EffectiveForces?.Gravity?.Y ?? -1,
-      windX: json.Meta?.EffectiveForces?.Wind?.X ?? 0,
-      windY: json.Meta?.EffectiveForces?.Wind?.Y ?? 0,
-      settings,
-    };
-  } catch {
-    return null;
-  }
-}
-
 function parsePose3Json(rawBytes: Uint8Array): ParsedPoseConfig | null {
   try {
     const json = JSON.parse(new TextDecoder('utf-8').decode(rawBytes)) as {
@@ -726,7 +565,8 @@ export class Live2dWebglRenderer {
   private expressionsByName = new Map<string, ExpressionParamTarget[]>();
   private motionsByPath = new Map<string, ParsedMotion>();
   private moodBindings: Record<string, Live2dMoodBinding>;
-  private physicsRig: ParsedPhysicsRig | null = null;
+  private physicsSolver: Live2dPhysicsSolver | null = null;
+  private physicsEnabled = true;
   private poseConfig: ParsedPoseConfig | null = null;
   private eyeBlinkParamIds: string[] = ['ParamEyeLOpen', 'ParamEyeROpen'];
   private lipSyncParamIds: string[] = ['ParamMouthOpenY'];
@@ -864,6 +704,7 @@ export class Live2dWebglRenderer {
     maxDpr: number;
     autoBlink: boolean;
     idleEyeMovement: boolean;
+    physicsEnabled?: boolean;
   }): Promise<Live2dWebglRenderer> {
     const mocBytes = params.files.get(params.metadata.moc3Path);
     if (!mocBytes) {
@@ -944,6 +785,7 @@ export class Live2dWebglRenderer {
     renderer.maxDpr = Math.max(1.5, Math.min(2.0, params.maxDpr));
     renderer.autoBlink = params.autoBlink;
     renderer.idleEyeMovement = params.idleEyeMovement;
+    renderer.physicsEnabled = params.physicsEnabled ?? true;
     if (params.viewerTransform) {
       renderer.viewerTransform = clampViewerTransform(params.viewerTransform);
     } else if (params.metadata.vtsMeta?.initialTransform) {
@@ -959,7 +801,10 @@ export class Live2dWebglRenderer {
     if (params.metadata.physicsPath) {
       const physBytes = params.files.get(params.metadata.physicsPath);
       if (physBytes) {
-        renderer.physicsRig = parsePhysics3Json(physBytes);
+        const parsedRig = parsePhysics3JsonBytes(physBytes);
+        if (parsedRig) {
+          renderer.physicsSolver = new Live2dPhysicsSolver(parsedRig);
+        }
       }
     }
 
@@ -1164,99 +1009,8 @@ export class Live2dWebglRenderer {
   }
 
   private updatePhysics(dtSec: number): void {
-    if (!this.physicsRig || dtSec <= 0) return;
-    const safeDt = Math.min(0.05, Math.max(0.004, dtSec));
-    const rig = this.physicsRig;
-
-    for (const setting of rig.settings) {
-      let totalX = 0;
-      let totalY = 0;
-      let totalAngle = 0;
-
-      for (const inp of setting.inputs) {
-        const idx = this.paramIndexMap.get(inp.paramId);
-        if (idx === undefined) continue;
-        const p = this.model.parameters;
-        const val = p.values[idx];
-        const min = p.minimumValues[idx];
-        const max = p.maximumValues[idx];
-        const def = p.defaultValues[idx];
-        const span = Math.max(0.0001, max - min);
-        const norm = ((val - def) / (span * 0.5)) * (inp.reflect ? -1 : 1) * (inp.weight / 100);
-        if (inp.type === 'X') totalX += norm;
-        else if (inp.type === 'Y') totalY += norm;
-        else totalAngle += norm;
-      }
-
-      const root = setting.particles[0];
-      root.lastX = root.x;
-      root.lastY = root.y;
-      root.x = root.initialX + totalX * 6;
-      root.y = root.initialY + totalY * 6;
-
-      const radTilt = (totalAngle * Math.PI) / 180;
-      const gx = rig.gravityX + rig.windX + Math.sin(radTilt) * 1.4;
-      const gy = rig.gravityY + rig.windY - Math.cos(radTilt) * 0.25;
-
-      for (let i = 1; i < setting.particles.length; i++) {
-        const prev = setting.particles[i - 1];
-        const cur = setting.particles[i];
-        cur.lastX = cur.x;
-        cur.lastY = cur.y;
-
-        const forceX = gx * cur.acceleration * 28;
-        const forceY = gy * cur.acceleration * 28;
-        const damping = Math.max(0.65, Math.min(0.95, 0.88 - cur.delay * 0.04));
-
-        cur.vx = (cur.vx + forceX * safeDt) * damping;
-        cur.vy = (cur.vy + forceY * safeDt) * damping;
-        cur.x += cur.vx * safeDt * cur.mobility;
-        cur.y += cur.vy * safeDt * cur.mobility;
-
-        // Enforce pendulum distance constraint from parent vertex
-        const dx = cur.x - prev.x;
-        const dy = cur.y - prev.y;
-        const dist = Math.hypot(dx, dy);
-        const radius = cur.radius > 0.001 ? cur.radius : Math.max(1, Math.hypot(cur.initialX - prev.initialX, cur.initialY - prev.initialY));
-        if (dist > 0.0001) {
-          const nx = dx / dist;
-          const ny = dy / dist;
-          const constrainedX = prev.x + nx * radius;
-          const constrainedY = prev.y + ny * radius;
-          cur.vx += (constrainedX - cur.x) / Math.max(0.016, safeDt) * 0.25;
-          cur.vy += (constrainedY - cur.y) / Math.max(0.016, safeDt) * 0.25;
-          cur.x = constrainedX;
-          cur.y = constrainedY;
-        }
-      }
-
-      for (const out of setting.outputs) {
-        const vIdx = Math.max(1, Math.min(setting.particles.length - 1, out.vertexIndex));
-        const parent = setting.particles[vIdx - 1];
-        const child = setting.particles[vIdx];
-        const curDx = child.x - parent.x;
-        const curDy = child.y - parent.y;
-        const initDx = child.initialX - parent.initialX;
-        const initDy = child.initialY - parent.initialY;
-
-        let delta = 0;
-        if (out.type === 'Angle') {
-          const curAngle = Math.atan2(curDx, -curDy);
-          const baseAngle = Math.atan2(initDx, -initDy);
-          delta = (curAngle - baseAngle) * out.scale;
-        } else if (out.type === 'X') {
-          delta = (curDx - initDx) * 0.1 * out.scale;
-        } else {
-          delta = (curDy - initDy) * 0.1 * out.scale;
-        }
-
-        if (out.reflect) delta = -delta;
-        const weighted = delta * (out.weight / 100);
-        if (Number.isFinite(weighted)) {
-          this.setParamSafe(out.paramId, weighted, 'add');
-        }
-      }
-    }
+    if (!this.physicsEnabled || !this.physicsSolver || dtSec <= 0) return;
+    this.physicsSolver.evaluate(this.model.parameters, this.paramIndexMap, dtSec);
   }
 
   private updatePose(dtSec: number): void {
@@ -1304,7 +1058,7 @@ export class Live2dWebglRenderer {
     }
     const minIntervalMs = this.powerSave30Fps ? 33.3 : 16.0;
     if (this.lastRenderAt === 0 || now - this.lastRenderAt >= minIntervalMs) {
-      const dtSec = Math.max(0.008, Math.min(0.1, (now - this.lastPhysicsAt) * 0.001));
+      const dtSec = Math.max(0.004, Math.min(0.05, (now - this.lastPhysicsAt) * 0.001));
       this.lastRenderAt = now;
       this.lastPhysicsAt = now;
       this.updateParameters(now, dtSec);
@@ -1733,6 +1487,15 @@ export class Live2dWebglRenderer {
     }
   }
 
+  setPhysicsEnabled(enabled: boolean): void {
+    this.physicsEnabled = enabled;
+    if (!enabled) {
+      this.physicsSolver?.reset();
+    } else {
+      this.lastPhysicsAt = performance.now();
+    }
+  }
+
   setViewerTransform(transform: AvatarViewerTransform): void {
     this.viewerTransform = clampViewerTransform(transform);
   }
@@ -1835,6 +1598,7 @@ export class Live2dWebglRenderer {
   resume(): void {
     if (this.disposed) return;
     this.paused = false;
+    this.lastPhysicsAt = performance.now();
     this.startLoop();
   }
 

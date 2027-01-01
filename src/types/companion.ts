@@ -292,6 +292,7 @@ export interface CompanionStageSettings {
   autoBlink: boolean;
   idleEyeMovement: boolean;
   pointerLookAt: boolean;
+  physicsEnabled: boolean;
   touchReactionEnabled: boolean;
   lipSyncEnabled: boolean;
   compactMode: boolean;
@@ -319,6 +320,7 @@ export const DEFAULT_STAGE_SETTINGS: CompanionStageSettings = {
   autoBlink: true,
   idleEyeMovement: true,
   pointerLookAt: true,
+  physicsEnabled: true,
   touchReactionEnabled: true,
   lipSyncEnabled: true,
   compactMode: false,
