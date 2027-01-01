@@ -10,9 +10,14 @@ import {
   type DialogueMessage,
   type Live2dMoodBinding,
   type Live2dPackMetadata,
+  type SpineMoodBinding,
+  type SpinePackMetadata,
+  type SpineRuntimeMeta,
   type StaticExpressionAsset,
   type StorageUsageItem,
   type StorageUsageSummary,
+  type VrmMoodBinding,
+  type VrmPackMetadata,
 } from '../types/companion.ts';
 
 export const COMPANION_STORAGE_SCOPE = 'app' as const;
@@ -22,6 +27,8 @@ export const KEY_BLOB_SEQ = 'companion:blob:seq';
 export const KEY_BLOB_MANIFEST = 'companion:blob:manifest';
 export const KEY_CUBISM_CORE_BLOB = 'companion:blob:cubism-core';
 export const KEY_CUBISM_CORE_META = 'companion:meta:cubism-core';
+export const KEY_SPINE_RUNTIME_BLOB = 'companion:blob:spine-runtime';
+export const KEY_SPINE_RUNTIME_META = 'companion:meta:spine-runtime';
 export const KEY_LOCAL_CHARACTERS = 'companion:characters:local';
 export const KEY_STAGE_SETTINGS = 'companion:settings';
 export const KEY_ACTIVE_STATE = 'companion:active:state';
@@ -272,7 +279,7 @@ export class CompanionStorageService {
 
   private computeAvatarPackBytes(pack: AvatarPackRecord): number {
     let total = pack.thumbnailByteLength ?? 0;
-    if (pack.avatarType === 'live2d') {
+    if (pack.avatarType === 'live2d' || pack.avatarType === 'spine' || pack.avatarType === 'vrm') {
       total += pack.archiveByteLength ?? 0;
     } else if (pack.expressions) {
       for (const expr of Object.values(pack.expressions)) {
@@ -280,6 +287,18 @@ export class CompanionStorageService {
       }
     }
     return total;
+  }
+
+  async commitAvatarPackRecord(pack: AvatarPackRecord): Promise<AvatarPackRecord> {
+    const normalized: AvatarPackRecord = {
+      ...pack,
+      totalBytes: this.computeAvatarPackBytes(pack),
+      oversizeWarning: this.computeAvatarPackBytes(pack) > AVATAR_PACK_OVERSIZE_BYTES,
+    };
+    const all = await this.listAvatarPacks();
+    all.unshift(normalized);
+    await this.saveAvatarPacksIndex(all);
+    return normalized;
   }
 
   async createStaticAvatarPack(input: {
@@ -311,7 +330,18 @@ export class CompanionStorageService {
 
   async updateAvatarPackMeta(
     packId: string,
-    patch: Partial<Pick<AvatarPackRecord, 'name' | 'basePrompt' | 'fixedSeed' | 'customMoodLabels' | 'moodBindings'>>
+    patch: Partial<
+      Pick<
+        AvatarPackRecord,
+        | 'name'
+        | 'basePrompt'
+        | 'fixedSeed'
+        | 'customMoodLabels'
+        | 'moodBindings'
+        | 'spineMoodBindings'
+        | 'vrmMoodBindings'
+      >
+    >
   ): Promise<AvatarPackRecord | null> {
     const all = await this.listAvatarPacks();
     const idx = all.findIndex((p) => p.id === packId);
@@ -475,6 +505,122 @@ export class CompanionStorageService {
     return pack;
   }
 
+  async createSpineAvatarPack(input: {
+    name: string;
+    zipBytes: Uint8Array;
+    archiveFileName: string;
+    spineMeta: SpinePackMetadata;
+    spineMoodBindings: Record<string, SpineMoodBinding>;
+    thumbnailBytes?: Uint8Array;
+    thumbnailMimeType?: string;
+  }): Promise<AvatarPackRecord> {
+    const id = createId('avatar');
+    const now = new Date().toISOString();
+
+    const archiveSaved = await this.saveManagedBlob(input.zipBytes, 'application/zip', {
+      ownerType: 'avatar-archive',
+      ownerId: id,
+    });
+
+    let thumbnailBlobKey: string | undefined;
+    let thumbnailByteLength: number | undefined;
+    let thumbnailMimeType: string | undefined;
+    if (input.thumbnailBytes && input.thumbnailBytes.byteLength > 0) {
+      const thumbSaved = await this.saveManagedBlob(
+        input.thumbnailBytes,
+        input.thumbnailMimeType || 'image/png',
+        { ownerType: 'avatar-thumb', ownerId: id }
+      );
+      thumbnailBlobKey = thumbSaved.blobKey;
+      thumbnailByteLength = thumbSaved.byteLength;
+      thumbnailMimeType = input.thumbnailMimeType || 'image/png';
+    }
+
+    const totalBytes = archiveSaved.byteLength + (thumbnailByteLength ?? 0);
+    const pack: AvatarPackRecord = {
+      id,
+      name: input.name.trim() || input.archiveFileName.replace(/\.zip$/i, '') || 'Spine 아바타',
+      avatarType: 'spine',
+      createdAt: now,
+      updatedAt: now,
+      thumbnailBlobKey,
+      thumbnailByteLength,
+      thumbnailMimeType,
+      archiveBlobKey: archiveSaved.blobKey,
+      archiveByteLength: archiveSaved.byteLength,
+      archiveFileName: input.archiveFileName,
+      spineMeta: input.spineMeta,
+      spineMoodBindings: input.spineMoodBindings,
+      totalBytes,
+      oversizeWarning: totalBytes > AVATAR_PACK_OVERSIZE_BYTES,
+    };
+
+    const all = await this.listAvatarPacks();
+    all.unshift(pack);
+    await this.saveAvatarPacksIndex(all);
+    return pack;
+  }
+
+  async createVrmAvatarPack(input: {
+    name: string;
+    vrmBytes: Uint8Array;
+    archiveFileName: string;
+    vrmMeta: VrmPackMetadata;
+    vrmMoodBindings: Record<string, VrmMoodBinding>;
+    thumbnailBytes?: Uint8Array;
+    thumbnailMimeType?: string;
+  }): Promise<AvatarPackRecord> {
+    const id = createId('avatar');
+    const now = new Date().toISOString();
+
+    const archiveSaved = await this.saveManagedBlob(input.vrmBytes, 'model/gltf-binary', {
+      ownerType: 'avatar-archive',
+      ownerId: id,
+    });
+
+    let thumbnailBlobKey: string | undefined;
+    let thumbnailByteLength: number | undefined;
+    let thumbnailMimeType: string | undefined;
+    if (input.thumbnailBytes && input.thumbnailBytes.byteLength > 0) {
+      const thumbSaved = await this.saveManagedBlob(
+        input.thumbnailBytes,
+        input.thumbnailMimeType || 'image/png',
+        { ownerType: 'avatar-thumb', ownerId: id }
+      );
+      thumbnailBlobKey = thumbSaved.blobKey;
+      thumbnailByteLength = thumbSaved.byteLength;
+      thumbnailMimeType = input.thumbnailMimeType || 'image/png';
+    }
+
+    const totalBytes = archiveSaved.byteLength + (thumbnailByteLength ?? 0);
+    const pack: AvatarPackRecord = {
+      id,
+      name:
+        input.name.trim() ||
+        input.vrmMeta.title?.trim() ||
+        input.archiveFileName.replace(/\.(vrm|zip)$/i, '') ||
+        'VRM 아바타',
+      avatarType: 'vrm',
+      createdAt: now,
+      updatedAt: now,
+      thumbnailBlobKey,
+      thumbnailByteLength,
+      thumbnailMimeType,
+      archiveBlobKey: archiveSaved.blobKey,
+      archiveByteLength: archiveSaved.byteLength,
+      archiveFileName: input.archiveFileName,
+      vrmMeta: input.vrmMeta,
+      vrmMoodBindings: input.vrmMoodBindings,
+      totalBytes,
+      oversizeWarning: totalBytes > AVATAR_PACK_OVERSIZE_BYTES,
+    };
+
+    const all = await this.listAvatarPacks();
+    all.unshift(pack);
+    await this.saveAvatarPacksIndex(all);
+    return pack;
+  }
+
   async updateAvatarThumbnail(
     packId: string,
     thumbnailBytes: Uint8Array,
@@ -587,6 +733,41 @@ export class CompanionStorageService {
     await this.driver.remove(KEY_CUBISM_CORE_META, APP_SCOPE_OPTS);
   }
 
+  async saveSpineRuntime(bytes: Uint8Array, fileName = 'spine-webgl.js'): Promise<SpineRuntimeMeta> {
+    await this.driver.setBlob(KEY_SPINE_RUNTIME_BLOB, bytes, 'text/javascript', APP_SCOPE_OPTS);
+    const meta: SpineRuntimeMeta = {
+      fileName,
+      byteLength: bytes.byteLength,
+      installedAt: new Date().toISOString(),
+    };
+    await this.driver.set(KEY_SPINE_RUNTIME_META, meta, APP_SCOPE_OPTS);
+    const manifest = await this.readManifest();
+    manifest[KEY_SPINE_RUNTIME_BLOB] = {
+      blobKey: KEY_SPINE_RUNTIME_BLOB,
+      byteLength: bytes.byteLength,
+      mimeType: 'text/javascript',
+      ownerType: 'spine-runtime',
+      ownerId: 'spine-runtime',
+      updatedAt: meta.installedAt,
+    };
+    await this.writeManifest(manifest);
+    return meta;
+  }
+
+  async getSpineRuntimeMeta(): Promise<SpineRuntimeMeta | null> {
+    return this.driver.get<SpineRuntimeMeta>(KEY_SPINE_RUNTIME_META, APP_SCOPE_OPTS);
+  }
+
+  async readSpineRuntimeBytes(): Promise<Uint8Array | null> {
+    const rec = await this.readBlobBytes(KEY_SPINE_RUNTIME_BLOB);
+    return rec ? rec.bytes : null;
+  }
+
+  async removeSpineRuntime(): Promise<void> {
+    await this.reclaimBlobKey(KEY_SPINE_RUNTIME_BLOB);
+    await this.driver.remove(KEY_SPINE_RUNTIME_META, APP_SCOPE_OPTS);
+  }
+
   async listLocalCharacters(): Promise<CompanionCharacter[]> {
     const raw = await this.driver.get<CompanionCharacter[]>(KEY_LOCAL_CHARACTERS, APP_SCOPE_OPTS);
     return Array.isArray(raw) ? raw : [];
@@ -658,7 +839,8 @@ export class CompanionStorageService {
   private collectReferencedBlobKeys(
     packs: AvatarPackRecord[],
     characters: CompanionCharacter[],
-    coreMeta: CubismCoreMeta | null
+    coreMeta: CubismCoreMeta | null,
+    spineRuntimeMeta: SpineRuntimeMeta | null
   ): Set<string> {
     const refs = new Set<string>();
     for (const pack of packs) {
@@ -676,19 +858,23 @@ export class CompanionStorageService {
     if (coreMeta) {
       refs.add(KEY_CUBISM_CORE_BLOB);
     }
+    if (spineRuntimeMeta) {
+      refs.add(KEY_SPINE_RUNTIME_BLOB);
+    }
     return refs;
   }
 
   async getStorageUsageSummary(): Promise<StorageUsageSummary> {
-    const [packs, characters, coreMeta, manifest, freelist] = await Promise.all([
+    const [packs, characters, coreMeta, spineRuntimeMeta, manifest, freelist] = await Promise.all([
       this.listAvatarPacks(),
       this.listLocalCharacters(),
       this.getCubismCoreMeta(),
+      this.getSpineRuntimeMeta(),
       this.readManifest(),
       this.getBlobFreelist(),
     ]);
 
-    const referenced = this.collectReferencedBlobKeys(packs, characters, coreMeta);
+    const referenced = this.collectReferencedBlobKeys(packs, characters, coreMeta, spineRuntimeMeta);
     const items: StorageUsageItem[] = [];
 
     let avatarBytes = 0;
@@ -712,6 +898,16 @@ export class CompanionStorageService {
         name: 'Live2D 코어 런타임',
         kind: 'cubism-core',
         bytes: cubismCoreBytes,
+      });
+    }
+
+    const spineRuntimeBytes = spineRuntimeMeta?.byteLength ?? 0;
+    if (spineRuntimeBytes > 0) {
+      items.push({
+        id: KEY_SPINE_RUNTIME_BLOB,
+        name: 'Spine 웹 런타임',
+        kind: 'spine-runtime',
+        bytes: spineRuntimeBytes,
       });
     }
 
@@ -746,9 +942,10 @@ export class CompanionStorageService {
     }
 
     return {
-      totalBytes: avatarBytes + cubismCoreBytes + portraitBytes + orphanBytes,
+      totalBytes: avatarBytes + cubismCoreBytes + spineRuntimeBytes + portraitBytes + orphanBytes,
       avatarBytes,
       cubismCoreBytes,
+      spineRuntimeBytes,
       portraitBytes,
       orphanBytes,
       orphanCount,
@@ -762,15 +959,16 @@ export class CompanionStorageService {
     reclaimedBytes: number;
     removedMetaKeys: number;
   }> {
-    const [packs, characters, coreMeta, manifest, allKvKeys] = await Promise.all([
+    const [packs, characters, coreMeta, spineRuntimeMeta, manifest, allKvKeys] = await Promise.all([
       this.listAvatarPacks(),
       this.listLocalCharacters(),
       this.getCubismCoreMeta(),
+      this.getSpineRuntimeMeta(),
       this.readManifest(),
       this.driver.keys(APP_SCOPE_OPTS),
     ]);
 
-    const referenced = this.collectReferencedBlobKeys(packs, characters, coreMeta);
+    const referenced = this.collectReferencedBlobKeys(packs, characters, coreMeta, spineRuntimeMeta);
     const activePackIds = new Set(packs.map((p) => p.id));
 
     const reclaimedKeys: string[] = [];

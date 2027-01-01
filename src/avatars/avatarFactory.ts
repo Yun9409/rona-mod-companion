@@ -1,7 +1,9 @@
 import type { AvatarType } from '../types/companion.ts';
-import { ReservedAvatarAdapter, type AvatarAdapter } from './avatarAdapter.ts';
+import type { AvatarAdapter } from './avatarAdapter.ts';
 import { Live2dAvatarAdapter } from './live2dAvatarAdapter.ts';
+import { SpineAvatarAdapter } from './spineAvatarAdapter.ts';
 import { StaticAvatarAdapter } from './staticAvatarAdapter.ts';
+import { VrmAvatarAdapter } from './vrmAvatarAdapter.ts';
 
 export function createAvatarAdapter(avatarType: AvatarType): AvatarAdapter {
   switch (avatarType) {
@@ -10,8 +12,8 @@ export function createAvatarAdapter(avatarType: AvatarType): AvatarAdapter {
     case 'live2d':
       return new Live2dAvatarAdapter();
     case 'spine':
-      return new ReservedAvatarAdapter('spine');
+      return new SpineAvatarAdapter();
     case 'vrm':
-      return new ReservedAvatarAdapter('vrm');
+      return new VrmAvatarAdapter();
   }
 }

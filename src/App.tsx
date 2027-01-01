@@ -25,6 +25,7 @@ import {
   selectOutreachMemorySnippets,
   splitDialogueIntoQueue,
 } from './services/dialogueEngine.ts';
+import { AudioLipSyncController } from './services/lipSyncEngine.ts';
 import {
   BUILT_IN_MOODS,
   DEFAULT_STAGE_SETTINGS,
@@ -36,6 +37,7 @@ import {
   type CubismCoreMeta,
   type DialogueMessage,
   type MoodKey,
+  type SpineRuntimeMeta,
   type StorageUsageSummary,
 } from './types/companion.ts';
 
@@ -64,6 +66,7 @@ const EMPTY_STORAGE_SUMMARY: StorageUsageSummary = {
   totalBytes: 0,
   avatarBytes: 0,
   cubismCoreBytes: 0,
+  spineRuntimeBytes: 0,
   portraitBytes: 0,
   orphanBytes: 0,
   orphanCount: 0,
@@ -94,7 +97,11 @@ export const App: React.FC = () => {
   });
   const [cubismCoreMeta, setCubismCoreMeta] = useState<CubismCoreMeta | null>(null);
   const [cubismCoreVersion, setCubismCoreVersion] = useState(0);
+  const [spineRuntimeMeta, setSpineRuntimeMeta] = useState<SpineRuntimeMeta | null>(null);
+  const [spineRuntimeVersion, setSpineRuntimeVersion] = useState(0);
   const [storageSummary, setStorageSummary] = useState<StorageUsageSummary>(EMPTY_STORAGE_SUMMARY);
+  const [audioLipLevel, setAudioLipLevel] = useState(0);
+  const [audioLipPlaying, setAudioLipPlaying] = useState(false);
 
   // Dialogue & stage state
   const [messages, setMessages] = useState<DialogueMessage[]>([]);
@@ -124,6 +131,7 @@ export const App: React.FC = () => {
 
   const abortControllerRef = useRef<AbortController | null>(null);
   const outreachAbortRef = useRef<AbortController | null>(null);
+  const audioLipControllerRef = useRef<AudioLipSyncController | null>(null);
   const activeRequestIdRef = useRef<string | undefined>(undefined);
   const toastTimerRef = useRef<number | null>(null);
   const idleElapsedMsRef = useRef<number>(0);
@@ -175,16 +183,18 @@ export const App: React.FC = () => {
   }, []);
 
   const refreshStorageData = useCallback(async () => {
-    const [packs, locals, coreMeta, summary, active] = await Promise.all([
+    const [packs, locals, coreMeta, spineMeta, summary, active] = await Promise.all([
       storage.listAvatarPacks(),
       storage.listLocalCharacters(),
       storage.getCubismCoreMeta(),
+      storage.getSpineRuntimeMeta(),
       storage.getStorageUsageSummary(),
       storage.loadActiveState(),
     ]);
     setAvatarPacks(packs);
     setLocalCharacters(locals);
     setCubismCoreMeta(coreMeta);
+    setSpineRuntimeMeta(spineMeta);
     setStorageSummary(summary);
     setActiveState(active);
   }, [storage]);
@@ -245,11 +255,75 @@ export const App: React.FC = () => {
     return () => {
       unsubTheme?.();
       outreachAbortRef.current?.abort();
+      audioLipControllerRef.current?.dispose();
+      audioLipControllerRef.current = null;
       if (toastTimerRef.current !== null) {
         window.clearTimeout(toastTimerRef.current);
       }
     };
   }, [syncThemeFromHost, storage, refreshStorageData, refreshHostCharacters, refreshLlmStatus]);
+
+  const getOrCreateAudioLipController = useCallback(() => {
+    if (!audioLipControllerRef.current) {
+      audioLipControllerRef.current = new AudioLipSyncController({
+        onLevel: (level) => setAudioLipLevel(level),
+        onPlayingChange: (playing) => {
+          setAudioLipPlaying(playing);
+          if (!playing) {
+            setAudioLipLevel(0);
+          }
+        },
+      });
+    }
+    return audioLipControllerRef.current;
+  }, []);
+
+  const handleStopAudioLipSync = useCallback(() => {
+    audioLipControllerRef.current?.stop();
+    setAudioLipPlaying(false);
+    setAudioLipLevel(0);
+  }, []);
+
+  const handlePlaySampleAudioLipSync = useCallback(async () => {
+    if (!settings.lipSyncEnabled) {
+      showToast('설정에서 대화 중 입모양 연동을 먼저 켜 주세요.', 'warning');
+      return;
+    }
+    try {
+      const ctrl = getOrCreateAudioLipController();
+      if (ctrl.isPlaying()) {
+        ctrl.stop();
+        return;
+      }
+      await ctrl.playSampleSpeechTest();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '음성 샘플 테스트를 재생하지 못했습니다.', 'error');
+    }
+  }, [settings.lipSyncEnabled, getOrCreateAudioLipController, showToast]);
+
+  const handlePlayLocalAudioLipSync = useCallback(
+    async (file: File) => {
+      if (!settings.lipSyncEnabled) {
+        showToast('설정에서 대화 중 입모양 연동을 먼저 켜 주세요.', 'warning');
+        return;
+      }
+      try {
+        const ctrl = getOrCreateAudioLipController();
+        await ctrl.playLocalAudioFile(file, file.name);
+        showToast(`'${file.name}' 오디오 립싱크 테스트를 재생합니다.`, 'info');
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : '오디오 파일을 디코딩하지 못했습니다.', 'error');
+      }
+    },
+    [settings.lipSyncEnabled, getOrCreateAudioLipController, showToast]
+  );
+
+  // Immediately stop audio lip-sync when lipSyncEnabled is turned off
+  useEffect(() => {
+    if (!settings.lipSyncEnabled) {
+      handleStopAudioLipSync();
+    }
+  }, [settings.lipSyncEnabled, handleStopAudioLipSync]);
 
   // Track document visibility so idle outreach timer auto-pauses in background
   useEffect(() => {
@@ -845,6 +919,7 @@ export const App: React.FC = () => {
         character={activeCharacter}
         avatarPack={activeAvatarPack}
         cubismCoreVersion={cubismCoreVersion}
+        spineRuntimeVersion={spineRuntimeVersion}
         settings={settings}
         compactMode={settings.compactMode}
         currentMood={currentMood}
@@ -853,6 +928,11 @@ export const App: React.FC = () => {
         innerThought={activeInnerThought}
         streamingText={streamingText}
         isGenerating={isGenerating}
+        audioLipLevel={audioLipLevel}
+        audioLipPlaying={audioLipPlaying}
+        onPlaySampleAudio={() => void handlePlaySampleAudioLipSync()}
+        onPlayLocalAudio={(file) => void handlePlayLocalAudioLipSync(file)}
+        onStopAudio={handleStopAudioLipSync}
         onAdvanceQueue={() =>
           setQueueIndex((idx) => Math.min(idx + 1, Math.max(0, dialogueQueue.length - 1)))
         }
@@ -908,6 +988,7 @@ export const App: React.FC = () => {
         packs={avatarPacks}
         activeAvatarId={activeAvatarId}
         cubismCoreMeta={cubismCoreMeta}
+        spineRuntimeMeta={spineRuntimeMeta}
         storageSummary={storageSummary}
         onClose={() => setAvatarModalOpen(false)}
         onSelectAvatar={handleSelectAvatar}
@@ -924,13 +1005,22 @@ export const App: React.FC = () => {
         open={settingsModalOpen}
         settings={settings}
         cubismCoreMeta={cubismCoreMeta}
+        spineRuntimeMeta={spineRuntimeMeta}
         storageSummary={storageSummary}
+        audioLipPlaying={audioLipPlaying}
         onClose={() => setSettingsModalOpen(false)}
         onUpdateSettings={handleUpdateSettings}
         onCubismCoreChanged={async () => {
           await refreshStorageData();
           setCubismCoreVersion((v) => v + 1);
         }}
+        onSpineRuntimeChanged={async () => {
+          await refreshStorageData();
+          setSpineRuntimeVersion((v) => v + 1);
+        }}
+        onPlaySampleAudio={() => void handlePlaySampleAudioLipSync()}
+        onPlayLocalAudio={(file) => void handlePlayLocalAudioLipSync(file)}
+        onStopAudio={handleStopAudioLipSync}
         onStorageChanged={refreshStorageData}
         onToast={showToast}
         onRequestConfirm={(opts) => setPendingConfirm(opts)}

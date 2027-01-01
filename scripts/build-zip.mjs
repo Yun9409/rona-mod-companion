@@ -51,8 +51,12 @@ function walk(dir, relPrefix = '') {
     if (item.isDirectory()) {
       walk(abs, rel);
     } else if (item.isFile()) {
-      if (item.name.toLowerCase().includes('live2dcubismcore')) {
-        throw new Error(`License violation: prohibited file detected in dist/: ${rel}`);
+      const lowerName = item.name.toLowerCase();
+      if (
+        lowerName.includes('live2dcubismcore') ||
+        /(^|[-_.])spine[-_.](webgl|canvas|player|ts|core)/.test(lowerName)
+      ) {
+        throw new Error(`License violation: prohibited runtime file detected in dist/: ${rel}`);
       }
       zipEntries[rel] = new Uint8Array(fs.readFileSync(abs));
     }

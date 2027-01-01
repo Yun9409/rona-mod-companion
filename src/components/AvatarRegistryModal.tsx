@@ -1,13 +1,16 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Box,
   Check,
+  Download,
   FolderArchive,
   HardDrive,
   Image as ImageIcon,
   ImagePlus,
   Layers,
   Loader2,
+  PackageOpen,
   Plus,
   SlidersHorizontal,
   Sparkles,
@@ -16,8 +19,15 @@ import {
   Wand2,
   X,
 } from 'lucide-react';
-import { getAvatarTypeSupportInfo } from '../avatars/avatarAdapter.ts';
 import { Live2dPackValidationError, parseLive2dZipBytes } from '../avatars/live2dPackParser.ts';
+import { SpinePackValidationError, parseSpineZipBytes } from '../avatars/spinePackParser.ts';
+import { VrmPackValidationError, parseVrmBytes } from '../avatars/vrmPackParser.ts';
+import {
+  AvatarPackTransferError,
+  exportAvatarPackToZipBytes,
+  importAvatarPackFromZipBytes,
+  triggerAvatarPackDownload,
+} from '../services/avatarPackTransfer.ts';
 import { getCompanionStorage } from '../services/companionStorage.ts';
 import { generateExpressionVariant, resizeImageToSprite } from '../services/spriteGenerator.ts';
 import {
@@ -29,7 +39,10 @@ import {
   type AvatarType,
   type CubismCoreMeta,
   type Live2dMoodBinding,
+  type SpineMoodBinding,
+  type SpineRuntimeMeta,
   type StorageUsageSummary,
+  type VrmMoodBinding,
 } from '../types/companion.ts';
 
 export interface AvatarRegistryModalProps {
@@ -37,6 +50,7 @@ export interface AvatarRegistryModalProps {
   packs: AvatarPackRecord[];
   activeAvatarId: string | null;
   cubismCoreMeta: CubismCoreMeta | null;
+  spineRuntimeMeta: SpineRuntimeMeta | null;
   storageSummary: StorageUsageSummary;
   onClose: () => void;
   onSelectAvatar: (packId: string) => void;
@@ -58,11 +72,27 @@ const AVATAR_TABS: ReadonlyArray<{ type: AvatarType; label: string }> = [
   { type: 'vrm', label: 'VRM' },
 ];
 
+const VRM_STANDARD_EXPRESSIONS = ['neutral', 'happy', 'relaxed', 'surprised', 'sad', 'angry'];
+
+function formatAvatarTypeBadge(avatarType: AvatarType): string {
+  switch (avatarType) {
+    case 'live2d':
+      return 'Live2D';
+    case 'spine':
+      return 'Spine';
+    case 'vrm':
+      return 'VRM';
+    default:
+      return '정적 표정';
+  }
+}
+
 export const AvatarRegistryModal: React.FC<AvatarRegistryModalProps> = ({
   open,
   packs,
   activeAvatarId,
   cubismCoreMeta,
+  spineRuntimeMeta,
   storageSummary,
   onClose,
   onSelectAvatar,
@@ -88,9 +118,13 @@ export const AvatarRegistryModal: React.FC<AvatarRegistryModalProps> = ({
   const [generatingMood, setGeneratingMood] = useState<string | null>(null);
   const [genProgressText, setGenProgressText] = useState('');
 
-  // Live2D import form
+  // Archive / Model import forms (Live2D / Spine / VRM) & pack transfer
   const [live2dName, setLive2dName] = useState('');
+  const [spineName, setSpineName] = useState('');
+  const [vrmName, setVrmName] = useState('');
   const [importingZip, setImportingZip] = useState(false);
+  const [importingPackZip, setImportingPackZip] = useState(false);
+  const [exportingPackId, setExportingPackId] = useState<string | null>(null);
   const [zipError, setZipError] = useState<string | null>(null);
 
   // Preview object URLs for active edited static pack
@@ -98,6 +132,9 @@ export const AvatarRegistryModal: React.FC<AvatarRegistryModalProps> = ({
   const fileUploadMoodRef = useRef<string>('neutral');
   const staticFileInputRef = useRef<HTMLInputElement | null>(null);
   const live2dZipInputRef = useRef<HTMLInputElement | null>(null);
+  const spineZipInputRef = useRef<HTMLInputElement | null>(null);
+  const vrmFileInputRef = useRef<HTMLInputElement | null>(null);
+  const packImportInputRef = useRef<HTMLInputElement | null>(null);
   const live2dThumbInputRef = useRef<HTMLInputElement | null>(null);
 
   const editingPack = useMemo(
@@ -425,6 +462,242 @@ export const AvatarRegistryModal: React.FC<AvatarRegistryModalProps> = ({
     [storage, onPacksChanged]
   );
 
+  const handleImportSpineZip = useCallback(
+    async (e: React.ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      e.target.value = '';
+      if (!file) return;
+      setImportingZip(true);
+      setZipError(null);
+      try {
+        const zipBytes = new Uint8Array(await file.arrayBuffer());
+        const parsed = parseSpineZipBytes(zipBytes);
+
+        let thumbBytes: Uint8Array | undefined;
+        let thumbMime: string | undefined;
+        if (parsed.thumbnailCandidate) {
+          try {
+            const rawBlob = new Blob([parsed.thumbnailCandidate.bytes.slice()], {
+              type: parsed.thumbnailCandidate.mimeType,
+            });
+            const resizedThumb = await resizeImageToSprite(rawBlob, {
+              maxDimension: 640,
+              preferredMime: 'image/webp',
+            });
+            thumbBytes = resizedThumb.bytes;
+            thumbMime = resizedThumb.mimeType;
+          } catch {
+            thumbBytes = parsed.thumbnailCandidate.bytes;
+            thumbMime = parsed.thumbnailCandidate.mimeType;
+          }
+        }
+
+        const created = await storage.createSpineAvatarPack({
+          name: spineName.trim() || file.name.replace(/\.zip$/i, ''),
+          zipBytes,
+          archiveFileName: file.name,
+          spineMeta: parsed.metadata,
+          spineMoodBindings: parsed.suggestedMoodBindings,
+          thumbnailBytes: thumbBytes,
+          thumbnailMimeType: thumbMime,
+        });
+
+        setSpineName('');
+        setEditingPackId(created.id);
+        onSelectAvatar(created.id);
+        await onPacksChanged();
+
+        if (created.totalBytes > AVATAR_PACK_OVERSIZE_BYTES) {
+          onToast(
+            'Spine 팩 크기가 40MB를 초과합니다. 아틀라스 텍스처 해상도를 줄여 재압축하면 더 쾌적하게 동작합니다.',
+            'warning'
+          );
+        } else if (!spineRuntimeMeta) {
+          onToast(
+            `'${created.name}' 등록 완료! 실시간 재생을 위해 설정에서 Spine 웹 런타임 파일을 등록해 주세요.`,
+            'info'
+          );
+        } else {
+          onToast(`'${created.name}' Spine 아바타를 등록했습니다.`, 'success');
+        }
+      } catch (err) {
+        const msg =
+          err instanceof SpinePackValidationError
+            ? err.message
+            : err instanceof Error
+              ? err.message
+              : 'Spine 압축 팩 검증에 실패했습니다.';
+        setZipError(msg);
+        onToast(msg, 'error');
+      } finally {
+        setImportingZip(false);
+      }
+    },
+    [spineName, storage, onSelectAvatar, onPacksChanged, spineRuntimeMeta, onToast]
+  );
+
+  const handleImportVrmFile = useCallback(
+    async (e: React.ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      e.target.value = '';
+      if (!file) return;
+      setImportingZip(true);
+      setZipError(null);
+      try {
+        const rawBytes = new Uint8Array(await file.arrayBuffer());
+        const parsed = parseVrmBytes(rawBytes, file.name);
+
+        let thumbBytes: Uint8Array | undefined;
+        let thumbMime: string | undefined;
+        if (parsed.thumbnailCandidate) {
+          try {
+            const rawBlob = new Blob([parsed.thumbnailCandidate.bytes.slice()], {
+              type: parsed.thumbnailCandidate.mimeType,
+            });
+            const resizedThumb = await resizeImageToSprite(rawBlob, {
+              maxDimension: 640,
+              preferredMime: 'image/webp',
+            });
+            thumbBytes = resizedThumb.bytes;
+            thumbMime = resizedThumb.mimeType;
+          } catch {
+            thumbBytes = parsed.thumbnailCandidate.bytes;
+            thumbMime = parsed.thumbnailCandidate.mimeType;
+          }
+        }
+
+        const created = await storage.createVrmAvatarPack({
+          name:
+            vrmName.trim() ||
+            parsed.metadata.title?.trim() ||
+            file.name.replace(/\.(vrm|zip)$/i, ''),
+          vrmBytes: parsed.vrmBytes,
+          archiveFileName: file.name,
+          vrmMeta: parsed.metadata,
+          vrmMoodBindings: parsed.suggestedMoodBindings,
+          thumbnailBytes: thumbBytes,
+          thumbnailMimeType: thumbMime,
+        });
+
+        setVrmName('');
+        setEditingPackId(created.id);
+        onSelectAvatar(created.id);
+        await onPacksChanged();
+
+        if (created.totalBytes > AVATAR_PACK_OVERSIZE_BYTES) {
+          onToast(
+            'VRM 모델 크기가 40MB를 초과합니다. 텍스처 압축 버전을 사용하면 더 쾌적하게 동작합니다.',
+            'warning'
+          );
+        } else {
+          onToast(`'${created.name}' VRM 아바타를 등록했습니다.`, 'success');
+        }
+      } catch (err) {
+        const msg =
+          err instanceof VrmPackValidationError
+            ? err.message
+            : err instanceof Error
+              ? err.message
+              : 'VRM 파일 검증에 실패했습니다.';
+        setZipError(msg);
+        onToast(msg, 'error');
+      } finally {
+        setImportingZip(false);
+      }
+    },
+    [vrmName, storage, onSelectAvatar, onPacksChanged, onToast]
+  );
+
+  const handleSpineBindingChange = useCallback(
+    async (pack: AvatarPackRecord, moodKey: string, patch: Partial<SpineMoodBinding>) => {
+      const current = pack.spineMoodBindings ?? {};
+      const next: Record<string, SpineMoodBinding> = {
+        ...current,
+        [moodKey]: {
+          ...current[moodKey],
+          ...patch,
+        },
+      };
+      await storage.updateAvatarPackMeta(pack.id, { spineMoodBindings: next });
+      await onPacksChanged();
+    },
+    [storage, onPacksChanged]
+  );
+
+  const handleVrmBindingChange = useCallback(
+    async (pack: AvatarPackRecord, moodKey: string, patch: Partial<VrmMoodBinding>) => {
+      const current = pack.vrmMoodBindings ?? {};
+      const next: Record<string, VrmMoodBinding> = {
+        ...current,
+        [moodKey]: {
+          ...current[moodKey],
+          ...patch,
+        },
+      };
+      await storage.updateAvatarPackMeta(pack.id, { vrmMoodBindings: next });
+      await onPacksChanged();
+    },
+    [storage, onPacksChanged]
+  );
+
+  const handleExportPack = useCallback(
+    async (pack: AvatarPackRecord) => {
+      if (exportingPackId) return;
+      setExportingPackId(pack.id);
+      try {
+        const exported = await exportAvatarPackToZipBytes(storage, pack.id);
+        triggerAvatarPackDownload(exported.zipBytes, exported.fileName);
+        onToast(`'${pack.name}' 아바타 팩을 ZIP 파일로 내보냈습니다.`, 'success');
+      } catch (err) {
+        onToast(err instanceof Error ? err.message : '아바타 팩 내보내기에 실패했습니다.', 'error');
+      } finally {
+        setExportingPackId(null);
+      }
+    },
+    [exportingPackId, storage, onToast]
+  );
+
+  const handleImportPackZip = useCallback(
+    async (e: React.ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      e.target.value = '';
+      if (!file) return;
+      setImportingPackZip(true);
+      try {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        const imported = await importAvatarPackFromZipBytes(storage, bytes);
+        setEditingPackId(imported.pack.id);
+        onSelectAvatar(imported.pack.id);
+        await onPacksChanged();
+
+        if (imported.oversizeWarning) {
+          onToast(
+            `'${imported.pack.name}' 팩을 가져왔습니다. 40MB를 초과하므로 용량 관리에 유의해 주세요.`,
+            'warning'
+          );
+        } else if (imported.renamedFrom) {
+          onToast(
+            `동일 이름이 있어 '${imported.pack.name}' 이름으로 아바타 팩을 가져왔습니다.`,
+            'success'
+          );
+        } else {
+          onToast(`'${imported.pack.name}' 아바타 팩을 가져왔습니다.`, 'success');
+        }
+      } catch (err) {
+        const msg =
+          err instanceof AvatarPackTransferError
+            ? err.message
+            : err instanceof Error
+              ? err.message
+              : '아바타 팩 가져오기에 실패했습니다.';
+        onToast(msg, 'error');
+      } finally {
+        setImportingPackZip(false);
+      }
+    },
+    [storage, onSelectAvatar, onPacksChanged, onToast]
+  );
+
   if (!open) return null;
 
   const staticMoodKeys = editingPack?.avatarType === 'static'
@@ -437,7 +710,14 @@ export const AvatarRegistryModal: React.FC<AvatarRegistryModalProps> = ({
       )
     : [];
 
-  const supportInfo = getAvatarTypeSupportInfo(createTab);
+  const vrmExpressionChoices = editingPack?.avatarType === 'vrm'
+    ? Array.from(
+        new Set([
+          ...(editingPack.vrmMeta?.expressions ?? []),
+          ...VRM_STANDARD_EXPRESSIONS,
+        ])
+      )
+    : [];
 
   return (
     <div
@@ -462,6 +742,27 @@ export const AvatarRegistryModal: React.FC<AvatarRegistryModalProps> = ({
           accept=".zip,application/zip"
           className="hidden"
           onChange={handleImportLive2dZip}
+        />
+        <input
+          ref={spineZipInputRef}
+          type="file"
+          accept=".zip,application/zip"
+          className="hidden"
+          onChange={handleImportSpineZip}
+        />
+        <input
+          ref={vrmFileInputRef}
+          type="file"
+          accept=".vrm,.zip,application/zip,model/gltf-binary"
+          className="hidden"
+          onChange={handleImportVrmFile}
+        />
+        <input
+          ref={packImportInputRef}
+          type="file"
+          accept=".zip,application/zip"
+          className="hidden"
+          onChange={handleImportPackZip}
         />
         <input
           ref={live2dThumbInputRef}
@@ -645,20 +946,128 @@ export const AvatarRegistryModal: React.FC<AvatarRegistryModalProps> = ({
                 </div>
               )}
 
-              {(createTab === 'spine' || createTab === 'vrm') && (
-                <div
-                  className="mt-4 flex flex-col gap-2 rounded-2xl border p-4"
-                  style={{
-                    backgroundColor: 'var(--kora-surface-2)',
-                    borderColor: 'var(--kora-border)',
-                  }}
-                >
-                  <div className="flex items-center gap-2 text-[14px] font-semibold" style={{ color: 'var(--kora-text)' }}>
-                    <Sparkles className="h-4 w-4" style={{ color: 'var(--kora-accent-text)' }} />
-                    {supportInfo.label} 형식 지원 안내
+              {createTab === 'spine' && (
+                <div className="mt-4 flex flex-col gap-3">
+                  {!spineRuntimeMeta && (
+                    <div
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-xs"
+                      style={{
+                        backgroundColor: 'var(--kora-warn-soft)',
+                        borderColor: 'var(--kora-warn-border)',
+                        color: 'var(--kora-warn-text)',
+                      }}
+                    >
+                      <span className="min-w-0 flex-1 leading-relaxed">
+                        Spine 웹 런타임이 아직 등록되지 않아도 압축 팩 검증, 애니메이션·스킨 매핑, 썸네일 표시는 바로 사용할 수 있습니다.
+                      </span>
+                      <button
+                        type="button"
+                        onClick={onOpenSettings}
+                        className="kora-btn-tonal rounded-lg px-3 text-xs"
+                      >
+                        런타임 등록 이동
+                      </button>
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <label className="flex flex-col gap-1.5">
+                      <span className="text-xs font-semibold" style={{ color: 'var(--kora-text-secondary)' }}>
+                        아바타 표시 이름
+                      </span>
+                      <input
+                        type="text"
+                        value={spineName}
+                        onChange={(e) => setSpineName(e.target.value)}
+                        placeholder="비워두면 ZIP 파일명을 사용합니다"
+                        className="kora-input"
+                      />
+                    </label>
+
+                    <div className="flex flex-col justify-end">
+                      <button
+                        type="button"
+                        disabled={importingZip}
+                        onClick={() => spineZipInputRef.current?.click()}
+                        className="kora-btn-primary inline-flex w-full items-center justify-center gap-2 rounded-xl px-4 text-[14px]"
+                      >
+                        {importingZip ? (
+                          <Loader2 className="h-4 w-4 animate-spin" />
+                        ) : (
+                          <FolderArchive className="h-4 w-4" />
+                        )}
+                        {importingZip ? 'Spine 팩 검증 중...' : 'Spine ZIP 파일 가져오기'}
+                      </button>
+                    </div>
                   </div>
-                  <p className="text-[13px] leading-relaxed" style={{ color: 'var(--kora-text-secondary)' }}>
-                    {supportInfo.stageNotice} 현재 단계에서는 정적 표정 세트와 Live2D 아바타를 먼저 등록해 사용할 수 있습니다.
+
+                  {zipError && (
+                    <p
+                      className="rounded-xl border px-3 py-2 text-xs"
+                      style={{
+                        backgroundColor: 'var(--kora-danger-soft)',
+                        borderColor: 'var(--kora-danger-border)',
+                        color: 'var(--kora-danger-text)',
+                      }}
+                    >
+                      {zipError}
+                    </p>
+                  )}
+
+                  <p className="text-xs leading-relaxed" style={{ color: 'var(--kora-text-muted)' }}>
+                    원본 ZIP 파일 1개로 저장하며 .json 또는 .skel 스켈레톤, .atlas, 텍스처 PNG 구성을 자동 검증합니다. 40MB 초과 시 용량 경고를 표시합니다.
+                  </p>
+                </div>
+              )}
+
+              {createTab === 'vrm' && (
+                <div className="mt-4 flex flex-col gap-3">
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <label className="flex flex-col gap-1.5">
+                      <span className="text-xs font-semibold" style={{ color: 'var(--kora-text-secondary)' }}>
+                        아바타 표시 이름
+                      </span>
+                      <input
+                        type="text"
+                        value={vrmName}
+                        onChange={(e) => setVrmName(e.target.value)}
+                        placeholder="비워두면 VRM 모델 제목을 사용합니다"
+                        className="kora-input"
+                      />
+                    </label>
+
+                    <div className="flex flex-col justify-end">
+                      <button
+                        type="button"
+                        disabled={importingZip}
+                        onClick={() => vrmFileInputRef.current?.click()}
+                        className="kora-btn-primary inline-flex w-full items-center justify-center gap-2 rounded-xl px-4 text-[14px]"
+                      >
+                        {importingZip ? (
+                          <Loader2 className="h-4 w-4 animate-spin" />
+                        ) : (
+                          <Box className="h-4 w-4" />
+                        )}
+                        {importingZip ? 'VRM 모델 검증 중...' : 'VRM · ZIP 파일 가져오기'}
+                      </button>
+                    </div>
+                  </div>
+
+                  {zipError && (
+                    <p
+                      className="rounded-xl border px-3 py-2 text-xs"
+                      style={{
+                        backgroundColor: 'var(--kora-danger-soft)',
+                        borderColor: 'var(--kora-danger-border)',
+                        color: 'var(--kora-danger-text)',
+                      }}
+                    >
+                      {zipError}
+                    </p>
+                  )}
+
+                  <p className="text-xs leading-relaxed" style={{ color: 'var(--kora-text-muted)' }}>
+                    .vrm 단일 파일이나 .vrm이 포함된 .zip을 지원하며 GLB 헤더·VRM 메타·표정 목록을 검증해 단일 바이너리로 저장합니다. 오프라인 3D WebGL로 바로 실행됩니다.
                   </p>
                 </div>
               )}
@@ -666,23 +1075,43 @@ export const AvatarRegistryModal: React.FC<AvatarRegistryModalProps> = ({
 
             {/* Section 2: Registered Avatar List */}
             <section className="flex flex-col gap-3">
-              <h3 className="text-[15px] font-semibold" style={{ color: 'var(--kora-text)' }}>
-                등록된 아바타 목록
-              </h3>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-[15px] font-semibold" style={{ color: 'var(--kora-text)' }}>
+                  등록된 아바타 목록
+                </h3>
+                <button
+                  type="button"
+                  disabled={importingPackZip}
+                  onClick={() => packImportInputRef.current?.click()}
+                  className="kora-btn-tonal inline-flex items-center gap-1.5 rounded-xl px-3 text-xs"
+                >
+                  {importingPackZip ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <PackageOpen className="h-4 w-4" />
+                  )}
+                  {importingPackZip ? '팩 가져오는 중...' : '백업 팩 가져오기'}
+                </button>
+              </div>
 
               {packs.length === 0 ? (
                 <div className="kora-glass-tile rounded-2xl p-6 text-center text-[13px]" style={{ color: 'var(--kora-text-muted)' }}>
-                  등록된 아바타가 없습니다. 위에서 정적 표정 세트나 Live2D ZIP 파일을 등록해 보세요.
+                  등록된 아바타가 없습니다. 위에서 정적 표정, Live2D, Spine, VRM 아바타를 등록하거나 백업 팩을 가져와 보세요.
                 </div>
               ) : (
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   {packs.map((pack) => {
                     const isActive = pack.id === activeAvatarId;
                     const isEditing = pack.id === editingPackId;
-                    const exprCount =
+                    const isExporting = exportingPackId === pack.id;
+                    const summaryText =
                       pack.avatarType === 'static'
-                        ? Object.keys(pack.expressions ?? {}).length
-                        : pack.live2dMeta?.expressions.length ?? 0;
+                        ? `표정 ${Object.keys(pack.expressions ?? {}).length}종 · ${formatMegabytes(pack.totalBytes)}`
+                        : pack.avatarType === 'live2d'
+                          ? `표정 ${pack.live2dMeta?.expressions.length ?? 0}종 · ${formatMegabytes(pack.totalBytes)}`
+                          : pack.avatarType === 'spine'
+                            ? `애니메이션 ${pack.spineMeta?.animations.length ?? 0}종 · ${formatMegabytes(pack.totalBytes)}`
+                            : `표정 ${pack.vrmMeta?.expressions.length ?? 0}종 · VRM ${pack.vrmMeta?.vrmVersion ?? '1.0'} · ${formatMegabytes(pack.totalBytes)}`;
 
                     return (
                       <div
@@ -707,17 +1136,17 @@ export const AvatarRegistryModal: React.FC<AvatarRegistryModalProps> = ({
                                   color: 'var(--kora-accent-text)',
                                 }}
                               >
-                                {pack.avatarType === 'live2d' ? 'Live2D' : '정적 표정'}
+                                {formatAvatarTypeBadge(pack.avatarType)}
                               </span>
                             </div>
                             <p className="mt-1 text-xs tabular-nums" style={{ color: 'var(--kora-text-muted)' }}>
-                              표정 {exprCount}종 · {formatMegabytes(pack.totalBytes)}
+                              {summaryText}
                             </p>
                           </div>
 
                           {pack.oversizeWarning && (
                             <span
-                              className="inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-xs font-semibold"
+                              className="inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-xs font-semibold tabular-nums"
                               style={{
                                 backgroundColor: 'var(--kora-warn-soft)',
                                 color: 'var(--kora-warn-text)',
@@ -729,7 +1158,7 @@ export const AvatarRegistryModal: React.FC<AvatarRegistryModalProps> = ({
                           )}
                         </div>
 
-                        <div className="grid grid-cols-3 gap-2">
+                        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
                           <button
                             type="button"
                             onClick={() => onSelectAvatar(pack.id)}
@@ -752,10 +1181,23 @@ export const AvatarRegistryModal: React.FC<AvatarRegistryModalProps> = ({
                           </button>
                           <button
                             type="button"
+                            disabled={Boolean(exportingPackId)}
+                            onClick={() => void handleExportPack(pack)}
+                            className="kora-btn-glass inline-flex items-center justify-center gap-1 rounded-xl px-2 text-xs"
+                          >
+                            {isExporting ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <Download className="h-3.5 w-3.5" />
+                            )}
+                            내보내기
+                          </button>
+                          <button
+                            type="button"
                             onClick={() =>
                               onRequestConfirm({
                                 title: '아바타 삭제',
-                                description: `'${pack.name}' 아바타와 저장된 이미지 데이터를 0바이트로 초기화해 용량을 회수합니다. 계속할까요?`,
+                                description: `'${pack.name}' 아바타와 저장된 데이터를 0바이트로 초기화해 용량을 회수합니다. 계속할까요?`,
                                 confirmLabel: '삭제 및 용량 회수',
                                 onConfirm: async () => {
                                   await storage.deleteAvatarPack(pack.id);
@@ -1102,6 +1544,232 @@ export const AvatarRegistryModal: React.FC<AvatarRegistryModalProps> = ({
                           {groupKeys.map((group) => (
                             <option key={group} value={group}>
                               모션: {group}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
+
+            {/* Spine Mood Animation & Skin Binding Editor */}
+            {editingPack && editingPack.avatarType === 'spine' && editingPack.spineMeta && (
+              <section className="kora-glass-card flex flex-col gap-4 rounded-2xl p-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-3">
+                    <div
+                      className="flex h-16 w-16 shrink-0 items-center justify-center overflow-hidden rounded-xl border"
+                      style={{ backgroundColor: 'var(--kora-surface-2)', borderColor: 'var(--kora-border)' }}
+                    >
+                      {previewUrls.__thumb ? (
+                        <img src={previewUrls.__thumb} alt={editingPack.name} className="h-full w-full object-cover" />
+                      ) : (
+                        <FolderArchive className="h-6 w-6" style={{ color: 'var(--kora-text-muted)' }} />
+                      )}
+                    </div>
+                    <div>
+                      <h3 className="text-[15px] font-bold" style={{ color: 'var(--kora-text)' }}>
+                        {editingPack.name} 애니메이션 · 스킨 매핑
+                      </h3>
+                      <p className="text-xs tabular-nums" style={{ color: 'var(--kora-text-muted)' }}>
+                        스킨 {editingPack.spineMeta.skins.length}종 · 애니메이션 {editingPack.spineMeta.animations.length}종 · 텍스처 {editingPack.spineMeta.texturePaths.length}장
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => live2dThumbInputRef.current?.click()}
+                      className="kora-btn-tonal rounded-xl px-3 text-xs"
+                    >
+                      썸네일 변경
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEditingPackId(null)}
+                      className="kora-btn-glass rounded-xl px-3 text-xs"
+                    >
+                      닫기
+                    </button>
+                  </div>
+                </div>
+
+                {editingPack.spineMeta.warnings.length > 0 && (
+                  <div
+                    className="rounded-xl border px-3 py-2 text-xs leading-relaxed"
+                    style={{
+                      backgroundColor: 'var(--kora-warn-soft)',
+                      borderColor: 'var(--kora-warn-border)',
+                      color: 'var(--kora-warn-text)',
+                    }}
+                  >
+                    {editingPack.spineMeta.warnings.join(' · ')}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                  {BUILT_IN_MOODS.map((mood) => {
+                    const current = editingPack.spineMoodBindings?.[mood.key] ?? {};
+                    const anims = editingPack.spineMeta?.animations ?? [];
+                    const skins = editingPack.spineMeta?.skins ?? [];
+                    return (
+                      <div key={mood.key} className="kora-glass-tile flex flex-col gap-2 rounded-xl p-3">
+                        <div className="flex items-center justify-between">
+                          <span className="text-[13px] font-bold" style={{ color: 'var(--kora-text)' }}>
+                            {mood.label}
+                          </span>
+                          <span className="text-xs" style={{ color: 'var(--kora-text-muted)' }}>
+                            {mood.key}
+                          </span>
+                        </div>
+
+                        {anims.length > 0 ? (
+                          <select
+                            aria-label={`${mood.label} Spine 애니메이션 선택`}
+                            value={current.animationName ?? ''}
+                            onChange={(e) =>
+                              void handleSpineBindingChange(editingPack, mood.key, {
+                                animationName: e.target.value || undefined,
+                                loop: current.loop ?? true,
+                              })
+                            }
+                            className="kora-input text-xs"
+                          >
+                            <option value="">애니메이션 선택 안 함</option>
+                            {anims.map((anim) => (
+                              <option key={anim} value={anim}>
+                                애니메이션: {anim}
+                              </option>
+                            ))}
+                          </select>
+                        ) : (
+                          <input
+                            type="text"
+                            aria-label={`${mood.label} Spine 애니메이션 이름`}
+                            defaultValue={current.animationName ?? ''}
+                            onBlur={(e) =>
+                              void handleSpineBindingChange(editingPack, mood.key, {
+                                animationName: e.target.value.trim() || undefined,
+                                loop: current.loop ?? true,
+                              })
+                            }
+                            placeholder="애니메이션 이름 직접 입력"
+                            className="kora-input text-xs"
+                          />
+                        )}
+
+                        {skins.length > 0 && (
+                          <select
+                            aria-label={`${mood.label} Spine 스킨 선택`}
+                            value={current.skinName ?? ''}
+                            onChange={(e) =>
+                              void handleSpineBindingChange(editingPack, mood.key, {
+                                skinName: e.target.value || undefined,
+                              })
+                            }
+                            className="kora-input text-xs"
+                          >
+                            <option value="">기본 스킨 유지</option>
+                            {skins.map((skin) => (
+                              <option key={skin} value={skin}>
+                                스킨: {skin}
+                              </option>
+                            ))}
+                          </select>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
+
+            {/* VRM Mood Expression Binding Editor */}
+            {editingPack && editingPack.avatarType === 'vrm' && editingPack.vrmMeta && (
+              <section className="kora-glass-card flex flex-col gap-4 rounded-2xl p-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-3">
+                    <div
+                      className="flex h-16 w-16 shrink-0 items-center justify-center overflow-hidden rounded-xl border"
+                      style={{ backgroundColor: 'var(--kora-surface-2)', borderColor: 'var(--kora-border)' }}
+                    >
+                      {previewUrls.__thumb ? (
+                        <img src={previewUrls.__thumb} alt={editingPack.name} className="h-full w-full object-cover" />
+                      ) : (
+                        <Sparkles className="h-6 w-6" style={{ color: 'var(--kora-text-muted)' }} />
+                      )}
+                    </div>
+                    <div>
+                      <h3 className="text-[15px] font-bold" style={{ color: 'var(--kora-text)' }}>
+                        {editingPack.name} 3D 표정 매핑
+                      </h3>
+                      <p className="text-xs tabular-nums" style={{ color: 'var(--kora-text-muted)' }}>
+                        VRM {editingPack.vrmMeta.vrmVersion} · 표정 {editingPack.vrmMeta.expressions.length}종 · {formatMegabytes(editingPack.totalBytes)}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => live2dThumbInputRef.current?.click()}
+                      className="kora-btn-tonal rounded-xl px-3 text-xs"
+                    >
+                      썸네일 변경
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEditingPackId(null)}
+                      className="kora-btn-glass rounded-xl px-3 text-xs"
+                    >
+                      닫기
+                    </button>
+                  </div>
+                </div>
+
+                {editingPack.vrmMeta.warnings.length > 0 && (
+                  <div
+                    className="rounded-xl border px-3 py-2 text-xs leading-relaxed"
+                    style={{
+                      backgroundColor: 'var(--kora-warn-soft)',
+                      borderColor: 'var(--kora-warn-border)',
+                      color: 'var(--kora-warn-text)',
+                    }}
+                  >
+                    {editingPack.vrmMeta.warnings.join(' · ')}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                  {BUILT_IN_MOODS.map((mood) => {
+                    const current = editingPack.vrmMoodBindings?.[mood.key] ?? {};
+                    return (
+                      <div key={mood.key} className="kora-glass-tile flex flex-col gap-2 rounded-xl p-3">
+                        <div className="flex items-center justify-between">
+                          <span className="text-[13px] font-bold" style={{ color: 'var(--kora-text)' }}>
+                            {mood.label}
+                          </span>
+                          <span className="text-xs" style={{ color: 'var(--kora-text-muted)' }}>
+                            {mood.key}
+                          </span>
+                        </div>
+
+                        <select
+                          aria-label={`${mood.label} VRM 표정 선택`}
+                          value={current.expressionName ?? ''}
+                          onChange={(e) =>
+                            void handleVrmBindingChange(editingPack, mood.key, {
+                              expressionName: e.target.value || undefined,
+                              weight: current.weight ?? 0.85,
+                            })
+                          }
+                          className="kora-input text-xs"
+                        >
+                          <option value="">기본 자동 매핑 사용</option>
+                          {vrmExpressionChoices.map((expr) => (
+                            <option key={expr} value={expr}>
+                              표정: {expr}
                             </option>
                           ))}
                         </select>

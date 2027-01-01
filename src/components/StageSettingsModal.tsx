@@ -4,14 +4,18 @@ import {
   CheckCircle2,
   Cpu,
   Eye,
+  FileAudio,
   FileCode2,
   HardDrive,
   Settings,
   Sliders,
+  Square,
   Trash2,
   Upload,
+  Volume2,
   X,
 } from 'lucide-react';
+import { isValidSpineRuntimeScript } from '../avatars/spineWebglRenderer.ts';
 import { getCompanionStorage } from '../services/companionStorage.ts';
 import { IDLE_OUTREACH_INTERVAL_OPTIONS } from '../services/dialogueEngine.ts';
 import {
@@ -20,6 +24,7 @@ import {
   type CompanionStageSettings,
   type CubismCoreMeta,
   type IdleOutreachIntervalMinutes,
+  type SpineRuntimeMeta,
   type StorageUsageSummary,
 } from '../types/companion.ts';
 
@@ -27,10 +32,16 @@ export interface StageSettingsModalProps {
   open: boolean;
   settings: CompanionStageSettings;
   cubismCoreMeta: CubismCoreMeta | null;
+  spineRuntimeMeta: SpineRuntimeMeta | null;
   storageSummary: StorageUsageSummary;
+  audioLipPlaying: boolean;
   onClose: () => void;
   onUpdateSettings: (patch: Partial<CompanionStageSettings>) => void;
   onCubismCoreChanged: () => Promise<void>;
+  onSpineRuntimeChanged: () => Promise<void>;
+  onPlaySampleAudio: () => void;
+  onPlayLocalAudio: (file: File) => void;
+  onStopAudio: () => void;
   onStorageChanged: () => Promise<void>;
   onToast: (message: string, tone?: 'info' | 'success' | 'warning' | 'error') => void;
   onRequestConfirm: (opts: {
@@ -62,16 +73,24 @@ export const StageSettingsModal: React.FC<StageSettingsModalProps> = ({
   open,
   settings,
   cubismCoreMeta,
+  spineRuntimeMeta,
   storageSummary,
+  audioLipPlaying,
   onClose,
   onUpdateSettings,
   onCubismCoreChanged,
+  onSpineRuntimeChanged,
+  onPlaySampleAudio,
+  onPlayLocalAudio,
+  onStopAudio,
   onStorageChanged,
   onToast,
   onRequestConfirm,
 }) => {
   const storage = getCompanionStorage();
   const coreFileInputRef = useRef<HTMLInputElement | null>(null);
+  const spineFileInputRef = useRef<HTMLInputElement | null>(null);
+  const audioTestInputRef = useRef<HTMLInputElement | null>(null);
 
   const handleSelectCubismCore = useCallback(
     async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -100,6 +119,26 @@ export const StageSettingsModal: React.FC<StageSettingsModalProps> = ({
     [storage, onCubismCoreChanged, onToast]
   );
 
+  const handleSelectSpineRuntime = useCallback(
+    async (e: React.ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      e.target.value = '';
+      if (!file) return;
+      try {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        if (!isValidSpineRuntimeScript(bytes)) {
+          throw new Error('유효한 Spine 웹 런타임 JS 파일이 아닙니다.');
+        }
+        await storage.saveSpineRuntime(bytes, file.name);
+        await onSpineRuntimeChanged();
+        onToast('Spine 웹 런타임 파일을 로컬에 등록했습니다.', 'success');
+      } catch (err) {
+        onToast(err instanceof Error ? err.message : 'Spine 웹 런타임 등록에 실패했습니다.', 'error');
+      }
+    },
+    [storage, onSpineRuntimeChanged, onToast]
+  );
+
   if (!open) return null;
 
   return (
@@ -117,6 +156,24 @@ export const StageSettingsModal: React.FC<StageSettingsModalProps> = ({
           accept=".js,text/javascript,application/javascript"
           className="hidden"
           onChange={handleSelectCubismCore}
+        />
+        <input
+          ref={spineFileInputRef}
+          type="file"
+          accept=".js,text/javascript,application/javascript"
+          className="hidden"
+          onChange={handleSelectSpineRuntime}
+        />
+        <input
+          ref={audioTestInputRef}
+          type="file"
+          accept="audio/*,.wav,.mp3,.ogg,.m4a,.webm"
+          className="hidden"
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            e.target.value = '';
+            if (file) onPlayLocalAudio(file);
+          }}
         />
 
         {/* Header */}
@@ -306,7 +363,7 @@ export const StageSettingsModal: React.FC<StageSettingsModalProps> = ({
                     대화 중 입모양 연동
                   </p>
                   <p className="text-xs" style={{ color: 'var(--kora-text-muted)' }}>
-                    대사가 출력되는 동안 아바타의 말하기 반응과 입모양을 연동합니다.
+                    음절·모음 리듬 분석과 로컬 오디오 진폭 분석으로 입모양을 연동합니다.
                   </p>
                 </div>
                 <input
@@ -316,6 +373,33 @@ export const StageSettingsModal: React.FC<StageSettingsModalProps> = ({
                   className="h-5 w-5 shrink-0"
                 />
               </label>
+
+              {settings.lipSyncEnabled && (
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={audioLipPlaying ? onStopAudio : onPlaySampleAudio}
+                    className={`inline-flex items-center justify-center gap-1.5 rounded-xl px-3 text-xs ${
+                      audioLipPlaying ? 'kora-btn-primary' : 'kora-btn-tonal'
+                    }`}
+                  >
+                    {audioLipPlaying ? (
+                      <Square className="h-3.5 w-3.5 fill-current" />
+                    ) : (
+                      <Volume2 className="h-4 w-4" />
+                    )}
+                    {audioLipPlaying ? '테스트 중지' : '음성 샘플 테스트'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => audioTestInputRef.current?.click()}
+                    className="kora-btn-glass inline-flex items-center justify-center gap-1.5 rounded-xl px-3 text-xs"
+                  >
+                    <FileAudio className="h-4 w-4" />
+                    오디오 파일 재생
+                  </button>
+                </div>
+              )}
 
               <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5" style={{ borderColor: 'var(--kora-border)' }}>
                 <div>
@@ -629,6 +713,65 @@ export const StageSettingsModal: React.FC<StageSettingsModalProps> = ({
               >
                 <Upload className="h-4 w-4" />
                 {cubismCoreMeta ? 'live2dcubismcore.min.js 교체하기' : 'live2dcubismcore.min.js 파일 선택'}
+              </button>
+            </section>
+
+            {/* Section 4.5: Spine Web Runtime Local Registration */}
+            <section className="kora-glass-card flex flex-col gap-3 rounded-2xl p-4">
+              <div className="flex items-center gap-2">
+                <FileCode2 className="h-4 w-4" style={{ color: 'var(--kora-accent-text)' }} />
+                <h3 className="text-[15px] font-semibold" style={{ color: 'var(--kora-text)' }}>
+                  Spine 웹 런타임 등록
+                </h3>
+              </div>
+
+              <p className="text-xs leading-relaxed" style={{ color: 'var(--kora-text-secondary)' }}>
+                라이선스 정책을 준수하기 위해 Spine 독점 런타임 파일은 앱에 포함되지 않습니다. 직접 준비한 Spine 웹 런타임 JS 파일을 1회 선택하면 기기 로컬에 보관되어 오프라인으로 로드됩니다.
+              </p>
+
+              {spineRuntimeMeta ? (
+                <div
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5"
+                  style={{
+                    backgroundColor: 'var(--kora-success-soft)',
+                    borderColor: 'var(--kora-success-border)',
+                  }}
+                >
+                  <div className="flex min-w-0 items-center gap-2 text-xs" style={{ color: 'var(--kora-success-text)' }}>
+                    <CheckCircle2 className="h-4 w-4 shrink-0" />
+                    <span className="truncate font-semibold">{spineRuntimeMeta.fileName}</span>
+                    <span className="shrink-0 tabular-nums">{formatMegabytes(spineRuntimeMeta.byteLength)}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onRequestConfirm({
+                        title: 'Spine 웹 런타임 제거',
+                        description:
+                          '저장된 Spine 웹 런타임 파일을 0바이트로 초기화해 삭제합니다. Spine 아바타는 썸네일 표시로 전환됩니다.',
+                        confirmLabel: '런타임 제거',
+                        onConfirm: async () => {
+                          await storage.removeSpineRuntime();
+                          await onSpineRuntimeChanged();
+                          onToast('Spine 웹 런타임 파일을 제거했습니다.', 'success');
+                        },
+                      })
+                    }
+                    className="kora-btn-danger-soft inline-flex items-center gap-1 rounded-xl px-3 text-xs"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    제거
+                  </button>
+                </div>
+              ) : null}
+
+              <button
+                type="button"
+                onClick={() => spineFileInputRef.current?.click()}
+                className="kora-btn-tonal inline-flex w-full items-center justify-center gap-2 rounded-xl px-4 text-[14px]"
+              >
+                <Upload className="h-4 w-4" />
+                {spineRuntimeMeta ? 'Spine 웹 런타임 교체하기' : 'Spine 웹 런타임 JS 파일 선택'}
               </button>
             </section>
 

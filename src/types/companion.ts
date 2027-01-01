@@ -65,6 +65,42 @@ export interface Live2dPackMetadata {
   fileCount: number;
 }
 
+export interface SpineMoodBinding {
+  animationName?: string;
+  skinName?: string;
+  loop?: boolean;
+}
+
+export interface SpinePackMetadata {
+  skeletonPath: string;
+  skeletonFormat: 'json' | 'skel';
+  atlasPath: string;
+  texturePaths: string[];
+  spineVersion?: string;
+  skins: string[];
+  animations: string[];
+  warnings: string[];
+  fileCount: number;
+}
+
+export interface VrmMoodBinding {
+  expressionName?: string;
+  weight?: number;
+}
+
+export interface VrmPackMetadata {
+  vrmVersion: '0.x' | '1.0';
+  title?: string;
+  authors?: string[];
+  sourceFormat: 'vrm' | 'zip';
+  entryPath: string;
+  expressions: string[];
+  hasLookAt: boolean;
+  hasHumanoid: boolean;
+  byteLength: number;
+  warnings: string[];
+}
+
 export interface AvatarPackRecord {
   id: string;
   name: string;
@@ -81,12 +117,16 @@ export interface AvatarPackRecord {
   customMoodLabels?: Record<string, string>;
   basePrompt?: string;
   fixedSeed?: number;
-  /** Live2D avatar fields (single atomic zip archive) */
+  /** Archive-backed avatar fields (Live2D zip, Spine zip, VRM single binary) */
   archiveBlobKey?: string;
   archiveByteLength?: number;
   archiveFileName?: string;
   live2dMeta?: Live2dPackMetadata;
   moodBindings?: Record<string, Live2dMoodBinding>;
+  spineMeta?: SpinePackMetadata;
+  spineMoodBindings?: Record<string, SpineMoodBinding>;
+  vrmMeta?: VrmPackMetadata;
+  vrmMoodBindings?: Record<string, VrmMoodBinding>;
 }
 
 export interface CompanionCharacter {
@@ -176,7 +216,13 @@ export interface BlobManifestEntry {
   blobKey: string;
   byteLength: number;
   mimeType: string;
-  ownerType: 'avatar-archive' | 'avatar-expression' | 'avatar-thumb' | 'cubism-core' | 'character-portrait';
+  ownerType:
+    | 'avatar-archive'
+    | 'avatar-expression'
+    | 'avatar-thumb'
+    | 'cubism-core'
+    | 'spine-runtime'
+    | 'character-portrait';
   ownerId: string;
   updatedAt: string;
 }
@@ -187,10 +233,16 @@ export interface CubismCoreMeta {
   installedAt: string;
 }
 
+export interface SpineRuntimeMeta {
+  fileName: string;
+  byteLength: number;
+  installedAt: string;
+}
+
 export interface StorageUsageItem {
   id: string;
   name: string;
-  kind: 'avatar' | 'cubism-core' | 'portrait' | 'orphan';
+  kind: 'avatar' | 'cubism-core' | 'spine-runtime' | 'portrait' | 'orphan';
   avatarType?: AvatarType;
   bytes: number;
   oversizeWarning?: boolean;
@@ -200,6 +252,7 @@ export interface StorageUsageSummary {
   totalBytes: number;
   avatarBytes: number;
   cubismCoreBytes: number;
+  spineRuntimeBytes: number;
   portraitBytes: number;
   orphanBytes: number;
   orphanCount: number;

@@ -24,6 +24,7 @@ export class StaticAvatarAdapter implements AvatarAdapter {
   private isDocumentHidden = false;
   private speaking = false;
   private lipLevel = 0;
+  private smoothLipLevel = 0;
   private lookX = 0;
   private lookY = 0;
   private autoBlinkEnabled = true;
@@ -187,7 +188,18 @@ export class StaticAvatarAdapter implements AvatarAdapter {
       const t = now * 0.001;
       const breathY = Math.sin(t * 1.45) * 3.2;
       const breathScale = 1 + Math.sin(t * 1.45) * 0.009;
-      const speakBoost = this.speaking ? Math.abs(Math.sin(t * 11)) * 2.2 + this.lipLevel * 3 : 0;
+      const targetLip = this.lipLevel > 0.01
+        ? this.lipLevel
+        : this.speaking
+          ? Math.abs(Math.sin(t * 11)) * 0.45
+          : 0;
+      this.smoothLipLevel += (targetLip - this.smoothLipLevel) * 0.34;
+      if (this.smoothLipLevel < 0.004 && targetLip === 0) {
+        this.smoothLipLevel = 0;
+      }
+      const speakBoost = this.smoothLipLevel * 5.2;
+      const lipScaleX = 1 + this.smoothLipLevel * 0.008;
+      const lipScaleY = 1 + this.smoothLipLevel * 0.015;
 
       const idleDriftX = this.idleEyeEnabled ? Math.sin(t * 0.65) * 2.4 : 0;
       const targetX = this.lookX * 6 + idleDriftX;
@@ -226,15 +238,25 @@ export class StaticAvatarAdapter implements AvatarAdapter {
 
       const finalX = this.smoothLookX + pulseX;
       const finalY = breathY + this.smoothLookY - speakBoost + pulseY;
-      const finalScaleX = breathScale * pulseScaleX;
-      const finalScaleY = breathScale * pulseScaleY;
+      const finalScaleX = breathScale * pulseScaleX * lipScaleX;
+      const finalScaleY = breathScale * pulseScaleY * lipScaleY;
       const transform = `translate3d(${finalX.toFixed(2)}px, ${finalY.toFixed(2)}px, 0) rotate(${pulseRotateDeg.toFixed(2)}deg) scale(${finalScaleX.toFixed(4)}, ${finalScaleY.toFixed(4)})`;
-      if (this.layerA) this.layerA.style.transform = transform;
-      if (this.layerB) this.layerB.style.transform = transform;
+      const glowAlpha = (0.24 + this.smoothLipLevel * 0.18).toFixed(2);
+      const glowBlur = (34 + this.smoothLipLevel * 10).toFixed(1);
+      const filterStr = `drop-shadow(0 18px ${glowBlur}px rgba(15, 23, 42, ${glowAlpha}))`;
+      if (this.layerA) {
+        this.layerA.style.transform = transform;
+        this.layerA.style.filter = filterStr;
+      }
+      if (this.layerB) {
+        this.layerB.style.transform = transform;
+        this.layerB.style.filter = filterStr;
+      }
 
       if (this.stageWrap) {
         this.stageWrap.dataset.blink = this.autoBlinkEnabled ? 'on' : 'off';
-        this.stageWrap.dataset.speaking = this.speaking ? 'on' : 'off';
+        this.stageWrap.dataset.speaking = this.speaking || this.smoothLipLevel > 0.02 ? 'on' : 'off';
+        this.stageWrap.dataset.lipLevel = this.smoothLipLevel.toFixed(2);
       }
     }
 

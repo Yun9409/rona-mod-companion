@@ -2,14 +2,16 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   ChevronRight,
+  FileAudio,
   ImagePlus,
   Maximize2,
   MessageCircleHeart,
   Settings,
   Sparkles,
+  Square,
+  Volume2,
 } from 'lucide-react';
 import {
-  computeTypingLipSyncLevel,
   evaluateAvatarTouchInteraction,
   type AvatarAdapter,
   type AvatarRuntimeStatus,
@@ -17,6 +19,10 @@ import {
 } from '../avatars/avatarAdapter.ts';
 import { createAvatarAdapter } from '../avatars/avatarFactory.ts';
 import { getCompanionStorage } from '../services/companionStorage.ts';
+import {
+  SILENT_LIP_SYNC_FRAME,
+  evaluateSpeechLipSyncCurve,
+} from '../services/lipSyncEngine.ts';
 import {
   getMoodLabel,
   type AvatarPackRecord,
@@ -29,6 +35,7 @@ export interface StageCanvasProps {
   character: CompanionCharacter | null;
   avatarPack: AvatarPackRecord | null;
   cubismCoreVersion: number;
+  spineRuntimeVersion: number;
   settings: CompanionStageSettings;
   compactMode: boolean;
   currentMood: MoodKey;
@@ -37,6 +44,11 @@ export interface StageCanvasProps {
   innerThought?: string;
   streamingText?: string;
   isGenerating: boolean;
+  audioLipLevel: number;
+  audioLipPlaying: boolean;
+  onPlaySampleAudio: () => void;
+  onPlayLocalAudio: (file: File) => void;
+  onStopAudio: () => void;
   onAdvanceQueue: () => void;
   onExitCompactMode: () => void;
   onUserInteraction?: () => void;
@@ -49,6 +61,7 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
   character,
   avatarPack,
   cubismCoreVersion,
+  spineRuntimeVersion,
   settings,
   compactMode,
   currentMood,
@@ -57,6 +70,11 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
   innerThought,
   streamingText,
   isGenerating,
+  audioLipLevel,
+  audioLipPlaying,
+  onPlaySampleAudio,
+  onPlayLocalAudio,
+  onStopAudio,
   onAdvanceQueue,
   onExitCompactMode,
   onUserInteraction,
@@ -66,6 +84,7 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
 }) => {
   const stageContainerRef = useRef<HTMLDivElement | null>(null);
   const avatarMountRef = useRef<HTMLDivElement | null>(null);
+  const stageAudioInputRef = useRef<HTMLInputElement | null>(null);
   const adapterRef = useRef<AvatarAdapter | null>(null);
   const lastTouchAtRef = useRef<number>(0);
   const touchCountRef = useRef<number>(0);
@@ -143,7 +162,11 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
       .mount(mountEl, avatarPack, {
         readBlobBytes: (key) => storage.readBlobBytes(key),
         readCubismCoreBytes: () => storage.readCubismCoreBytes(),
+        readSpineRuntimeBytes: () => storage.readSpineRuntimeBytes(),
         settings,
+        onStatusChange: (nextStatus) => {
+          if (!cancelled) setRuntimeStatus(nextStatus);
+        },
       })
       .then((status) => {
         if (cancelled) {
@@ -157,9 +180,22 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
         if (!settings.pointerLookAt) {
           adapter.setLookAt(0, 0);
         }
-        const speakingNow = settings.lipSyncEnabled && (isTyping || (isGenerating && Boolean(streamingText)));
-        adapter.setSpeaking(speakingNow);
-        adapter.setAudioLipSyncLevel(computeTypingLipSyncLevel(activeTextSource, typedLength, speakingNow));
+        const speakingNow = settings.lipSyncEnabled && (audioLipPlaying || isTyping || (isGenerating && Boolean(streamingText)));
+        if (settings.lipSyncEnabled && audioLipPlaying) {
+          adapter.setSpeaking(true);
+          adapter.setAudioLipSyncLevel(audioLipLevel);
+        } else if (speakingNow) {
+          const textForLip = isGenerating && streamingText ? streamingText : activeTextSource;
+          const cursorLen = isGenerating && streamingText ? streamingText.length : typedLength;
+          const frame = evaluateSpeechLipSyncCurve(textForLip, cursorLen, true, cursorLen * 0.04);
+          adapter.setSpeaking(true);
+          adapter.setAudioLipSyncLevel(frame.level);
+          adapter.setLipSyncViseme?.(frame);
+        } else {
+          adapter.setSpeaking(false);
+          adapter.setAudioLipSyncLevel(0);
+          adapter.setLipSyncViseme?.(SILENT_LIP_SYNC_FRAME);
+        }
       })
       .catch((err) => {
         if (cancelled) return;
@@ -176,9 +212,9 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
         adapterRef.current = null;
       }
     };
-    // Intentionally remount only when pack content or Cubism core installation changes
+    // Intentionally remount only when pack content or runtime installation changes
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [avatarPack?.id, avatarPack?.updatedAt, cubismCoreVersion]);
+  }, [avatarPack?.id, avatarPack?.updatedAt, cubismCoreVersion, spineRuntimeVersion]);
 
   // Live mood sync (includes temporary touch reaction mood override)
   useEffect(() => {
@@ -197,6 +233,7 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
     if (!settings.lipSyncEnabled) {
       adapter.setSpeaking(false);
       adapter.setAudioLipSyncLevel(0);
+      adapter.setLipSyncViseme?.(SILENT_LIP_SYNC_FRAME);
     }
     adapter.updateRenderOptions?.({
       powerSave30Fps: settings.powerSave30Fps,
@@ -235,15 +272,62 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
     return () => window.clearInterval(timer);
   }, [activeTextSource, queueIndex, isGenerating, settings.typingSpeedMs, touchReaction]);
 
-  // Speaking lip-sync tied cleanly to dialogue queue playback & lipSyncEnabled toggle
+  // Speaking lip-sync tied cleanly to syllable/vowel analysis and Web Audio AnalyserNode playback
   useEffect(() => {
     const adapter = adapterRef.current;
     if (!adapter) return;
-    const speakingNow = settings.lipSyncEnabled && (isTyping || (isGenerating && Boolean(streamingText)));
-    const lipLevel = computeTypingLipSyncLevel(activeTextSource, typedLength, speakingNow);
-    adapter.setSpeaking(speakingNow);
-    adapter.setAudioLipSyncLevel(lipLevel);
-  }, [settings.lipSyncEnabled, isTyping, isGenerating, streamingText, activeTextSource, typedLength]);
+    if (!settings.lipSyncEnabled) {
+      adapter.setSpeaking(false);
+      adapter.setAudioLipSyncLevel(0);
+      adapter.setLipSyncViseme?.(SILENT_LIP_SYNC_FRAME);
+      return;
+    }
+
+    if (audioLipPlaying) {
+      adapter.setSpeaking(audioLipLevel > 0.01);
+      adapter.setAudioLipSyncLevel(audioLipLevel);
+      return;
+    }
+
+    const speakingTextNow = isTyping || (isGenerating && Boolean(streamingText));
+    if (speakingTextNow) {
+      const textForLip = isGenerating && streamingText ? streamingText : activeTextSource;
+      const cursorLen = isGenerating && streamingText ? streamingText.length : typedLength;
+      const frame = evaluateSpeechLipSyncCurve(textForLip, cursorLen, true, cursorLen * 0.04);
+      adapter.setSpeaking(true);
+      adapter.setAudioLipSyncLevel(frame.level);
+      adapter.setLipSyncViseme?.(frame);
+      return;
+    }
+
+    adapter.setSpeaking(false);
+    adapter.setAudioLipSyncLevel(0);
+    adapter.setLipSyncViseme?.(SILENT_LIP_SYNC_FRAME);
+  }, [
+    settings.lipSyncEnabled,
+    audioLipPlaying,
+    audioLipLevel,
+    isTyping,
+    isGenerating,
+    streamingText,
+    activeTextSource,
+    typedLength,
+  ]);
+
+  // Immediately reset lip-sync level to 0 when document goes to background
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const onVisChange = () => {
+      if (document.visibilityState === 'hidden') {
+        onStopAudio();
+        adapterRef.current?.setSpeaking(false);
+        adapterRef.current?.setAudioLipSyncLevel(0);
+        adapterRef.current?.setLipSyncViseme?.(SILENT_LIP_SYNC_FRAME);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisChange);
+    return () => document.removeEventListener('visibilitychange', onVisChange);
+  }, [onStopAudio]);
 
   const updateLookAtFromClient = useCallback(
     (clientX: number, clientY: number) => {
@@ -436,22 +520,38 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
         </button>
       )}
 
-      {/* Top status notices (Cubism Core banner or fallback message) */}
+      {/* Hidden audio file input for stage lip-sync testing */}
+      <input
+        ref={stageAudioInputRef}
+        type="file"
+        accept="audio/*,.wav,.mp3,.ogg,.m4a,.webm"
+        className="hidden"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          e.target.value = '';
+          if (file) onPlayLocalAudio(file);
+        }}
+      />
+
+      {/* Top status notices (Cubism Core / Spine Runtime banner or fallback message) */}
       {!compactMode &&
-        (runtimeStatus.needsCubismCore || runtimeStatus.mode === 'reserved' || runtimeStatus.mode === 'error') && (
+        (runtimeStatus.needsCubismCore ||
+          runtimeStatus.needsSpineRuntime ||
+          runtimeStatus.mode === 'reserved' ||
+          runtimeStatus.mode === 'error') && (
           <div className="z-20 mx-3 mt-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl px-3.5 py-2.5 kora-glass-card">
             <div className="flex min-w-0 flex-1 items-center gap-2 text-xs" style={{ color: 'var(--kora-warn-text)' }}>
               <AlertCircle className="h-4 w-4 shrink-0" />
               <span className="leading-snug">{runtimeStatus.message}</span>
             </div>
-            {runtimeStatus.needsCubismCore && (
+            {(runtimeStatus.needsCubismCore || runtimeStatus.needsSpineRuntime) && (
               <button
                 type="button"
                 onClick={onOpenSettings}
                 className="kora-btn-tonal inline-flex items-center gap-1.5 rounded-xl px-3 text-xs"
               >
                 <Settings className="h-3.5 w-3.5" />
-                코어 등록
+                {runtimeStatus.needsSpineRuntime ? '런타임 등록' : '코어 등록'}
               </button>
             )}
           </div>
@@ -473,6 +573,36 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
             className={`absolute inset-0 z-10 ${settings.touchReactionEnabled ? 'cursor-pointer' : 'cursor-default'}`}
             style={{ touchAction: 'none' }}
           />
+        )}
+
+        {/* Stage Audio Lip-Sync Sample Test Controls */}
+        {!compactMode && avatarPack && settings.lipSyncEnabled && (
+          <div
+            className={`absolute right-3 z-20 flex items-center gap-1.5 ${
+              settings.displayMode === 'bubble' ? 'bottom-3' : 'top-3'
+            }`}
+          >
+            <button
+              type="button"
+              onClick={audioLipPlaying ? onStopAudio : onPlaySampleAudio}
+              className={`touch-target rounded-xl shadow-sm ${
+                audioLipPlaying ? 'kora-btn-primary' : 'kora-btn-glass'
+              }`}
+              aria-label={audioLipPlaying ? '오디오 립싱크 정지' : '음성 샘플 립싱크 테스트'}
+              title={audioLipPlaying ? '오디오 립싱크 정지' : '음성 샘플 립싱크 테스트'}
+            >
+              {audioLipPlaying ? <Square className="h-4 w-4 fill-current" /> : <Volume2 className="h-5 w-5" />}
+            </button>
+            <button
+              type="button"
+              onClick={() => stageAudioInputRef.current?.click()}
+              className="touch-target rounded-xl kora-btn-glass shadow-sm"
+              aria-label="로컬 오디오 파일로 립싱크 테스트"
+              title="로컬 오디오 파일로 립싱크 테스트"
+            >
+              <FileAudio className="h-5 w-5" />
+            </button>
+          </div>
         )}
 
         {/* Empty avatar onboarding */}
@@ -502,7 +632,7 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
                   {character ? `${character.name} 아바타 연결하기` : '동반자 아바타 등록하기'}
                 </h2>
                 <p className="mt-1 text-[13px] leading-relaxed" style={{ color: 'var(--kora-text-secondary)' }}>
-                  정적 표정 세트나 Live2D 모델을 등록하면 감정에 맞춰 표정이 바뀌는 스테이지가 열립니다.
+                  정적 표정 세트, Live2D, Spine, VRM 아바타를 등록하면 감정에 맞춰 표정이 바뀌는 스테이지가 열립니다.
                 </p>
               </div>
               <button

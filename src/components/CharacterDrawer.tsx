@@ -310,7 +310,14 @@ export const CharacterDrawer: React.FC<CharacterDrawerProps> = ({
                   <option value="">연결 안 함</option>
                   {avatarPacks.map((pack) => (
                     <option key={pack.id} value={pack.id}>
-                      {pack.name} · {pack.avatarType === 'live2d' ? 'Live2D' : '정적 표정'}
+                      {pack.name} ·{' '}
+                      {pack.avatarType === 'live2d'
+                        ? 'Live2D'
+                        : pack.avatarType === 'spine'
+                          ? 'Spine'
+                          : pack.avatarType === 'vrm'
+                            ? 'VRM'
+                            : '정적 표정'}
                     </option>
                   ))}
                 </select>

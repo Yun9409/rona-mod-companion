@@ -132,9 +132,17 @@ export function computeTypingLipSyncLevel(text: string, typedLength: number, spe
   return Number((0.42 + wave * 0.44).toFixed(3));
 }
 
+export interface LipSyncVisemeWeights {
+  level: number;
+  aa: number;
+  ih: number;
+  ou: number;
+}
+
 export interface AvatarMountContext {
   readBlobBytes: (blobKey: string) => Promise<{ bytes: Uint8Array; mimeType: string } | null>;
   readCubismCoreBytes: () => Promise<Uint8Array | null>;
+  readSpineRuntimeBytes?: () => Promise<Uint8Array | null>;
   settings: CompanionStageSettings;
   onStatusChange?: (status: AvatarRuntimeStatus) => void;
 }
@@ -142,6 +150,7 @@ export interface AvatarMountContext {
 export interface AvatarRuntimeStatus {
   mode: 'ready' | 'fallback-thumbnail' | 'reserved' | 'empty' | 'error';
   needsCubismCore?: boolean;
+  needsSpineRuntime?: boolean;
   message?: string;
 }
 
@@ -154,6 +163,7 @@ export interface AvatarAdapter {
   setMood(moodKey: string): void;
   setSpeaking(active: boolean): void;
   setAudioLipSyncLevel(level: number): void;
+  setLipSyncViseme?(weights: LipSyncVisemeWeights): void;
   setAutoBlink(enabled: boolean): void;
   setLookAt(x: number, y: number): void;
   setIdleEyeMovement(enabled: boolean): void;
@@ -182,14 +192,12 @@ export const AVATAR_TYPE_SUPPORT_MAP: Record<AvatarType, AvatarTypeSupportInfo> 
   spine: {
     type: 'spine',
     label: 'Spine 2D',
-    supported: false,
-    stageNotice: 'Spine 아바타 형식은 3단계 업데이트에서 지원될 예정입니다.',
+    supported: true,
   },
   vrm: {
     type: 'vrm',
     label: 'VRM 3D',
-    supported: false,
-    stageNotice: 'VRM 3D 아바타 형식은 3단계 업데이트에서 지원될 예정입니다.',
+    supported: true,
   },
 };
 
