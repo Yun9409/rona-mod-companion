@@ -102,6 +102,38 @@ const LEGACY_CJK_ENCODINGS: ReadonlyArray<LegacyZipEncoding> = [
   'shift-jis',
 ];
 
+interface RawPhysics3OutputJson {
+  PhysicsSettings?: Array<{
+    Output?: Array<{
+      Destination?: {
+        Target?: string;
+        Id?: string;
+      };
+    }>;
+  }>;
+}
+
+export function extractPhysicsOutputParamIdsFromText(rawText: string): Set<string> {
+  const outputParamIds = new Set<string>();
+  if (!rawText) return outputParamIds;
+  try {
+    const parsed = JSON.parse(stripUtf8Bom(rawText)) as RawPhysics3OutputJson;
+    if (!parsed || !Array.isArray(parsed.PhysicsSettings)) return outputParamIds;
+    for (const setting of parsed.PhysicsSettings) {
+      if (!setting || !Array.isArray(setting.Output)) continue;
+      for (const out of setting.Output) {
+        const destId = out?.Destination?.Id;
+        if (typeof destId === 'string' && destId.trim()) {
+          outputParamIds.add(destId.trim());
+        }
+      }
+    }
+  } catch {
+    // Ignore malformed .physics3.json safely
+  }
+  return outputParamIds;
+}
+
 export function stripUtf8Bom(text: string): string {
   return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
 }
@@ -908,12 +940,19 @@ export function parseLive2dFromZipIndex(
     motionGroups[groupKey] = [...(motionGroups[groupKey] ?? []), motionPath];
   }
 
-  // Auto-generate quick actions from VTS hotkeys + CDI3 gimmick params + naturally sorted expressions
+  // Extract all .physics3.json Output[].Destination.Id parameter IDs to exclude solver-driven ghost buttons
+  const physicsOutputParamIds =
+    physicsPath && files.get(physicsPath)
+      ? extractPhysicsOutputParamIdsFromText(decoder.decode(files.get(physicsPath)!))
+      : undefined;
+
+  // Auto-generate quick actions (priority: vtube > exp3 > motion > refined cdi3, excluding physics outputs)
   const rawQuickActions = buildAutoLive2dQuickActions({
     vtsMeta,
     cdi3Meta,
     expressions,
     motionGroups,
+    physicsOutputParamIds,
   });
 
   // Auto-discover in-zip *.txt hotkey description files (e.g. key.txt) and apply hints + Korean labels

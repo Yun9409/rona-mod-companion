@@ -110,12 +110,21 @@ const STANDARD_TRACKING_PARAM_IDS = new Set([
   'paramleg',
 ]);
 
-const PHYSICS_OR_NOISE_RE = /(phys|sway|shake|bounce|jiggle|spring|pendulum|gravity|wind|물리|흔들|揺れ|ゆれ)/i;
-const OUTFIT_RE = /(의상|옷|복장|코트|자켓|재킷|후드|치마|모자|헤어|머리|가발|교복|드레스|outfit|cloth|costume|coat|jacket|hood|hat|hair|dress|uniform|hoodie|scarf|ribbon|衣装|服|帽子|髪|制服|パーカー)/i;
-const PROP_RE = /(안경|소품|악세|장식|귀|꼬리|날개|마이크|무기|가방|마스크|리본|목걸이|초커|베일|우산|컵|책|핸드폰|glasses|prop|item|acc|ear|tail|wing|mic|weapon|bag|mask|choker|glasses|horn|halo|pet|toy|眼鏡|メガネ|小物|耳|尻尾|翼|マイク|装飾|アクセ)/i;
-const EXPRESSION_RE = /(표정|홍조|볼|눈물|하트|별|땀|화남|웃|웃음|기쁨|슬픔|놀람|수줍|부끄|윙크|윙|blush|cheek|tear|cry|heart|star|sweat|shock|angry|happy|sad|shy|wink|sparkle|shadow|gloom|dark|赤面|涙|ハート|星|汗|笑顔|怒|悲|驚|照れ|ウインク)/i;
-const SLIDER_RE = /(강도|정도|크기|길이|밝기|색상|색조|투명|불투명|비율|각도|위치|블러쉬|홍조|볼|slider|intensity|amount|scale|size|length|color|hue|alpha|opacity|blend|bright|cheek|blush|zoom|depth|強さ|大きさ|長さ|色|透明|赤面|頬)/i;
-const TOGGLE_RE = /(토글|스위치|켜기|끄기|온오프|착용|해제|전환|변경|표시|숨김|toggle|switch|on\/off|onoff|show|hide|wear|equip|mode|切替|オンオフ|着脱|表示|非表示)/i;
+const WATERMARK_RE = /(水印|watermark|워터마크)/i;
+const EXPLICIT_SWITCH_RE =
+  /(水印|watermark|워터마크|开关|切换|隐藏|显示|关闭|打开|끄기|켜기|토글|스위치|온오프|표시|숨김|전환|toggle|switch|on\/off|onoff|show|hide)/i;
+const PHYSICS_OR_NOISE_RE =
+  /(phys|sway|shake|bounce|jiggle|spring|pendulum|gravity|wind|chain|floating|float|loop|deform|base|offset|weight|damp|물리|흔들|揺れ|ゆれ|物理|链|飘|摆|晃|惯性|重力|风|悬浮|浮游|浮|底座|基座|修正|变形|收缩|循环)/i;
+const OUTFIT_RE =
+  /(의상|옷|복장|코트|자켓|재킷|후드|치마|모자|헤어|머리|가발|교복|드레스|outfit|cloth|costume|coat|jacket|hood|hat|hair|dress|uniform|hoodie|scarf|ribbon|衣装|服|帽子|髪|制服|パーカー|外套|衣服|裙子|长发|短发|发型|发色|头饰|发饰)/i;
+const PROP_RE =
+  /(안경|소품|악세|장식|귀|꼬리|날개|마이크|무기|가방|마스크|리본|목걸이|초커|베일|우산|컵|책|핸드폰|헤일로|glasses|prop|item|acc|ear|tail|wing|mic|weapon|bag|mask|choker|horn|halo|pet|toy|眼鏡|メガネ|小物|耳|尻尾|翼|マイク|装飾|アクセ|眼镜|饰品|猫耳|兔耳|尾巴|翅膀|光环|皇冠|面具|口罩|耳机|玩偶|手持)/i;
+const EXPRESSION_RE =
+  /(표정|홍조|볼|눈물|하트|별|땀|화남|웃|웃음|기쁨|슬픔|놀람|수줍|부끄|윙크|윙|blush|cheek|tear|cry|heart|star|sweat|shock|angry|happy|sad|shy|wink|sparkle|shadow|gloom|dark|赤面|涙|ハート|星|汗|笑顔|怒|悲|驚|照れ|ウインク|脸红|腮红|爱心|星星|眼泪|黑脸|生气|哭|开心|惊讶|害羞|表情)/i;
+const SLIDER_RE =
+  /(강도|정도|크기|길이|밝기|색상|색조|투명|불투명|비율|각도|위치|블러쉬|홍조|볼|slider|intensity|amount|scale|size|length|color|hue|alpha|opacity|blend|bright|cheek|blush|zoom|depth|強さ|大きさ|長さ|色|透明|赤面|頬)/i;
+const TOGGLE_RE =
+  /(토글|스위치|켜기|끄기|온오프|착용|해제|전환|변경|표시|숨김|워터마크|toggle|switch|on\/off|onoff|show|hide|wear|equip|mode|watermark|切替|オンオフ|着脱|表示|非表示|水印|开关|切换|隐藏|显示|关闭|打开)/i;
 
 function clamp(val: number, min: number, max: number): number {
   if (!Number.isFinite(val)) return min;
@@ -385,24 +394,61 @@ function inferQuickActionCategory(text: string): Live2dQuickAction['category'] {
   return 'parameter';
 }
 
-function isGimmickParameter(param: Cdi3ParameterEntry): boolean {
-  const lowerId = param.id.toLowerCase();
-  if (STANDARD_TRACKING_PARAM_IDS.has(lowerId)) return false;
-  const combined = `${param.id} ${param.name} ${param.groupName ?? ''}`;
-  if (PHYSICS_OR_NOISE_RE.test(combined)) return false;
+function isWatermarkText(text: string): boolean {
+  return WATERMARK_RE.test(text);
+}
 
-  // Custom numeric parameter IDs like Param123 with human-readable CDI3 names
+function isWatermarkAction(action: Live2dQuickAction): boolean {
+  return isWatermarkText(
+    `${action.label} ${action.originalLabel ?? ''} ${action.expressionName ?? ''} ${action.parameterId ?? ''}`
+  );
+}
+
+function isGimmickParameter(
+  param: Cdi3ParameterEntry,
+  opts?: {
+    physicsOutputParamIds?: ReadonlySet<string>;
+    allowNumericFallback?: boolean;
+  }
+): boolean {
+  const lowerId = param.id.trim().toLowerCase();
+  if (!lowerId || STANDARD_TRACKING_PARAM_IDS.has(lowerId)) return false;
+
+  // 1) Parameters driven by .physics3.json outputs are overwritten every frame -> unconditionally exclude
+  if (opts?.physicsOutputParamIds?.has(lowerId)) return false;
+
+  const combined = `${param.id} ${param.name} ${param.groupName ?? ''}`;
+  const isExplicitSwitch = WATERMARK_RE.test(combined) || EXPLICIT_SWITCH_RE.test(combined);
+
+  // 2) Filter physics/chain/float/base/deform/loop noise BEFORE Param123 pass-through,
+  //    protecting explicit watermark/switch parameters from false positives.
+  if (!isExplicitSwitch && PHYSICS_OR_NOISE_RE.test(combined)) {
+    return false;
+  }
+
+  // 3) Explicit switch/toggle/watermark or clear outfit/prop/expression parameters
+  if (
+    isExplicitSwitch ||
+    OUTFIT_RE.test(combined) ||
+    PROP_RE.test(combined) ||
+    EXPRESSION_RE.test(combined) ||
+    TOGGLE_RE.test(combined)
+  ) {
+    return true;
+  }
+
+  // 4) When model already has formal .vtube.json hotkeys or .exp3.json expressions,
+  //    do not dump arbitrary raw Param123 or generic numeric parameters.
+  if (opts?.allowNumericFallback === false) {
+    return false;
+  }
+
+  // Fallback for models without .vtube.json hotkeys and without .exp3.json expressions:
   if (/^param\d+$/i.test(param.id) && param.name.trim() !== param.id) {
     return true;
   }
 
-  return (
-    OUTFIT_RE.test(combined) ||
-    PROP_RE.test(combined) ||
-    EXPRESSION_RE.test(combined) ||
-    TOGGLE_RE.test(combined) ||
-    SLIDER_RE.test(combined)
-  );
+  return SLIDER_RE.test(combined);
 }
 
 function inferParamControlType(param: Cdi3ParameterEntry): 'toggle' | 'slider' {
@@ -426,21 +472,33 @@ function normalizeMotionTargetKey(raw: string): string {
   return norm.split('/').pop() || norm;
 }
 
-const ACTION_SOURCE_PRIORITY: Record<Live2dQuickAction['source'], number> = {
-  vtube: 0,
-  cdi3: 1,
-  expression: 2,
-  manual: 3,
-};
+function getActionPriorityRank(action: Live2dQuickAction): number {
+  if (action.source === 'vtube') return 0;
+  if (action.source === 'expression') {
+    return action.motionFile || action.motionGroup ? 2 : 1;
+  }
+  if (action.source === 'cdi3') return 3;
+  return 4;
+}
 
 export function buildAutoLive2dQuickActions(input: {
   vtsMeta?: VtsPackMetadata;
   cdi3Meta?: Cdi3PackMetadata;
   expressions: Live2dExpressionEntry[];
   motionGroups: Record<string, string[]>;
+  physicsOutputParamIds?: ReadonlySet<string>;
   maxActions?: number;
 }): Live2dQuickAction[] {
-  const limit = Math.max(4, Math.min(96, input.maxActions ?? 64));
+  const limit = Math.max(4, Math.min(1024, input.maxActions ?? 256));
+  const normalizedPhysicsOutputs = new Set<string>();
+  if (input.physicsOutputParamIds) {
+    for (const rawId of input.physicsOutputParamIds) {
+      if (typeof rawId === 'string' && rawId.trim()) {
+        normalizedPhysicsOutputs.add(rawId.trim().toLowerCase());
+      }
+    }
+  }
+
   const actions: Live2dQuickAction[] = [];
   const seenExpressions = new Set<string>();
   const seenMotions = new Set<string>();
@@ -458,8 +516,9 @@ export function buildAutoLive2dQuickActions(input: {
     const motionKey = action.motionFile ? action.motionFile.trim().replace(/\\/g, '/').toLowerCase() : '';
     const motionBaseKey = action.motionFile ? normalizeMotionTargetKey(action.motionFile) : '';
 
-    // Strict priority deduplication (vtube > cdi3 > exp3) across target IDs and normalized labels
+    // Strict priority deduplication (vtube > exp3 > motion > cdi3) across target IDs and normalized labels
     if (seenLabels.has(labelKey)) return;
+    if (action.source === 'cdi3' && seenExpressions.has(labelKey)) return;
     if (exprRawLower && (seenExpressions.has(exprRawLower) || seenExpressions.has(exprKey))) return;
     if (paramKey && seenParams.has(paramKey)) return;
     if (motionKey && (seenMotions.has(motionKey) || (motionBaseKey && seenMotionBasenames.has(motionBaseKey)))) {
@@ -483,15 +542,19 @@ export function buildAutoLive2dQuickActions(input: {
     });
   };
 
-  // 1) VTube Studio Hotkeys first (highest priority: vtube > cdi3 > exp3)
+  // 1) VTube Studio Hotkeys first (priority 1)
+  let hasActiveVtsHotkeys = false;
   if (input.vtsMeta?.hotkeys) {
     for (const hk of input.vtsMeta.hotkeys) {
       if (hk.isActive === false) continue;
       const lowerAction = hk.action.toLowerCase();
-      const keyboardTriggers = hk.triggers.filter((t) => t.trim() && t.trim().toLowerCase() !== 'none' && !/^B\d+$/i.test(t.trim()));
+      const keyboardTriggers = hk.triggers.filter(
+        (t) => t.trim() && t.trim().toLowerCase() !== 'none' && !/^B\d+$/i.test(t.trim())
+      );
       const hotkeyHint = keyboardTriggers.length > 0 ? keyboardTriggers.join('+') : undefined;
 
       if (lowerAction.includes('expression') && !lowerAction.includes('removeall')) {
+        hasActiveVtsHotkeys = true;
         const cleanedHkFile = hk.file ? cleanLabel(hk.file).toLowerCase() : '';
         const matchedExpr = input.expressions.find(
           (expr) =>
@@ -516,6 +579,7 @@ export function buildAutoLive2dQuickActions(input: {
       } else if (lowerAction.includes('animation') || lowerAction.includes('motion')) {
         const targetMotion = hk.resolvedPath || hk.file;
         if (targetMotion) {
+          hasActiveVtsHotkeys = true;
           const label = hk.name.trim() || cleanLabel(targetMotion);
           pushUnique({
             id: `vts-mot-${hk.id}`,
@@ -532,10 +596,54 @@ export function buildAutoLive2dQuickActions(input: {
     }
   }
 
-  // 2) CDI3 gimmick parameters (priority 2: deduplicated against vtube labels/targets)
+  // 2) Formal .exp3.json expressions as quick toggles (priority 2: wins over single cdi3 params)
+  const sortedExpressions = [...input.expressions].sort((a, b) => compareNatural(a.name, b.name));
+  for (const expr of sortedExpressions) {
+    const label = cleanLabel(expr.name) || expr.name;
+    const cat = inferQuickActionCategory(`${expr.name} ${expr.file}`);
+    pushUnique({
+      id: `exp-${expr.name}`,
+      label,
+      originalLabel: label,
+      category: cat === 'parameter' ? 'expression' : cat,
+      controlType: 'toggle',
+      source: 'expression',
+      expressionName: expr.name,
+    });
+  }
+
+  // 3) Non-idle .motion3.json motion groups as triggers (priority 3)
+  const sortedGroups = Object.entries(input.motionGroups).sort(([a], [b]) => compareNatural(a, b));
+  for (const [groupName, paths] of sortedGroups) {
+    if (/idle|default|normal/i.test(groupName)) continue;
+    const firstPath = paths[0];
+    if (!firstPath) continue;
+    const label = cleanLabel(groupName) || groupName;
+    pushUnique({
+      id: `mot-${groupName}`,
+      label,
+      originalLabel: label,
+      category: 'motion',
+      controlType: 'trigger',
+      source: 'expression',
+      motionGroup: groupName,
+      motionFile: firstPath,
+    });
+  }
+
+  // 4) CDI3 single parameters (priority 4: deduplicated against priorities 1~3,
+  //    refined when model already has formal vtube hotkeys or .exp3.json expressions)
+  const hasFormalExpressionsOrHotkeys = hasActiveVtsHotkeys || input.expressions.length > 0;
   if (input.cdi3Meta?.parameters) {
     for (const param of input.cdi3Meta.parameters) {
-      if (!isGimmickParameter(param)) continue;
+      if (
+        !isGimmickParameter(param, {
+          physicsOutputParamIds: normalizedPhysicsOutputs,
+          allowNumericFallback: !hasFormalExpressionsOrHotkeys,
+        })
+      ) {
+        continue;
+      }
 
       const controlType = inferParamControlType(param);
       const category = inferQuickActionCategory(`${param.id} ${param.name} ${param.groupName ?? ''}`);
@@ -555,50 +663,31 @@ export function buildAutoLive2dQuickActions(input: {
     }
   }
 
-  // 3) Remaining .exp3.json expressions as quick toggles (priority 3)
-  const sortedExpressions = [...input.expressions].sort((a, b) => compareNatural(a.name, b.name));
-  for (const expr of sortedExpressions) {
-    const label = cleanLabel(expr.name) || expr.name;
-    const cat = inferQuickActionCategory(`${expr.name} ${expr.file}`);
-    pushUnique({
-      id: `exp-${expr.name}`,
-      label,
-      originalLabel: label,
-      category: cat === 'parameter' ? 'expression' : cat,
-      controlType: 'toggle',
-      source: 'expression',
-      expressionName: expr.name,
-    });
+  // When exceeding the safety cap (default 256), keep watermark switches and priorities 1~3 first,
+  // then fill remaining slots with refined cdi3 parameters.
+  let selected = actions;
+  if (actions.length > limit) {
+    selected = [...actions]
+      .sort(
+        (a, b) =>
+          (isWatermarkAction(a) ? 0 : 1) - (isWatermarkAction(b) ? 0 : 1) ||
+          getActionPriorityRank(a) - getActionPriorityRank(b) ||
+          compareNatural(a.label, b.label) ||
+          compareNatural(a.id, b.id)
+      )
+      .slice(0, limit);
   }
 
-  // 4) Non-idle motion groups as triggers
-  const sortedGroups = Object.entries(input.motionGroups).sort(([a], [b]) => compareNatural(a, b));
-  for (const [groupName, paths] of sortedGroups) {
-    if (/idle|default|normal/i.test(groupName)) continue;
-    const firstPath = paths[0];
-    if (!firstPath) continue;
-    const label = cleanLabel(groupName) || groupName;
-    pushUnique({
-      id: `mot-${groupName}`,
-      label,
-      originalLabel: label,
-      category: 'motion',
-      controlType: 'trigger',
-      source: 'expression',
-      motionGroup: groupName,
-      motionFile: firstPath,
-    });
-  }
-
-  // Apply strict numeric: true natural sort across the entire collected list (e.g. F9 -> F10 -> F11 -> F12)
-  actions.sort(
+  // Keep watermark switches easily discoverable at the top, followed by strict numeric: true natural sort
+  selected.sort(
     (a, b) =>
+      (isWatermarkAction(a) ? 0 : 1) - (isWatermarkAction(b) ? 0 : 1) ||
       compareNatural(a.label, b.label) ||
-      ACTION_SOURCE_PRIORITY[a.source] - ACTION_SOURCE_PRIORITY[b.source] ||
+      getActionPriorityRank(a) - getActionPriorityRank(b) ||
       compareNatural(a.id, b.id)
   );
 
-  return actions.slice(0, limit);
+  return selected;
 }
 
 export function parsePinnedItemsCount(rawText: string): number {

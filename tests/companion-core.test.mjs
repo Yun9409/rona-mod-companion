@@ -15,6 +15,7 @@ import {
   Live2dPackValidationError,
   classifyLive2dHitAreaRegion,
   extractNormalizedLive2dZipIndex,
+  extractPhysicsOutputParamIdsFromText,
   listLive2dModelCandidates,
   normalizeLive2dArchivePath,
   parseLive2dFromZipIndex,
@@ -105,6 +106,12 @@ import {
   createDesktopOverlayBridge,
   sanitizeCompanionOverlayRequest,
 } from '../src/services/desktopOverlayBridge.ts';
+import {
+  findMatchingQuickActionForKeyEvent,
+  isEditableKeyboardTarget,
+  matchesHotkeyBinding,
+  parseHotkeyHint,
+} from '../src/services/hotkeyMatcher.ts';
 import { createAvatarAdapter } from '../src/avatars/avatarFactory.ts';
 import {
   SpinePackValidationError,
@@ -569,7 +576,7 @@ test('manifest.json: enforces 6 minimal permissions and excludes models permissi
 
   assert.equal(manifest.schemaVersion, '1.0');
   assert.equal(manifest.id, 'rona-mod-companion');
-  assert.equal(manifest.version, '1.3.7');
+  assert.equal(manifest.version, '1.3.8');
   assert.equal(manifest.entry, 'index.html');
   assert.equal(manifest.mode, 'workspace-tile');
   assert.equal(manifest.repo, 'Yun9409/rona-mod-companion');
@@ -2285,7 +2292,7 @@ test('v1.3.3 regression 2: .exp3.json BOM strip, case-insensitive Blend, exact 0
   assert.equal(parts.opacities[1], 1);
 });
 
-test('v1.3.3 regression 3: buildAutoLive2dQuickActions vtube > cdi3 > exp3 deduplication and strict F9..F12 natural sort', () => {
+test('v1.3.3 regression 3: buildAutoLive2dQuickActions vtube > exp3 > motion > cdi3 deduplication and strict F9..F12 natural sort', () => {
   const actions = buildAutoLive2dQuickActions({
     vtsMeta: {
       hotkeys: [
@@ -2307,7 +2314,7 @@ test('v1.3.3 regression 3: buildAutoLive2dQuickActions vtube > cdi3 > exp3 dedup
         // Duplicates of vtube hotkeys `?` and `猫耳开` must be suppressed
         { id: 'Param101', name: '?' },
         { id: 'Param102', name: '猫耳开' },
-        // Unique CDI3 parameter kept over exp3 duplicate
+        // Duplicate of formal .exp3.json `发饰开关` -> .exp3.json must win over single cdi3 param (v1.3.8 priority)
         { id: 'Param103', name: '发饰开关' },
       ],
       parameterGroups: [],
@@ -2325,13 +2332,13 @@ test('v1.3.3 regression 3: buildAutoLive2dQuickActions vtube > cdi3 > exp3 dedup
       { name: 'F9', file: 'F9.exp3.json' },
       { name: 'q', file: 'q.exp3.json' },
       { name: 'cat', file: 'cat.exp3.json' },
-      // Duplicate label with CDI3 `发饰开关` -> CDI3 must win over exp3
+      // Duplicate label with CDI3 `发饰开关` -> formal .exp3.json must win over single cdi3 param
       { name: '发饰开关', file: '发饰开关.exp3.json' },
     ],
     motionGroups: {},
   });
 
-  // Deduplication checks: exact 1 occurrence of `?`, `猫耳开`, and `发饰开关` with strict priority vtube > cdi3 > exp3
+  // Deduplication checks: exact 1 occurrence of `?`, `猫耳开`, and `发饰开关` with strict priority vtube > exp3 > motion > cdi3
   const qActions = actions.filter((a) => a.label === '?');
   assert.equal(qActions.length, 1);
   assert.equal(qActions[0].source, 'vtube');
@@ -2342,7 +2349,8 @@ test('v1.3.3 regression 3: buildAutoLive2dQuickActions vtube > cdi3 > exp3 dedup
 
   const hairAccActions = actions.filter((a) => a.label === '发饰开关');
   assert.equal(hairAccActions.length, 1);
-  assert.equal(hairAccActions[0].source, 'cdi3');
+  assert.equal(hairAccActions[0].source, 'expression');
+  assert.equal(hairAccActions[0].expressionName, '发饰开关');
 
   // Strict numeric: true natural sort across entire list -> F9 -> F10 -> F11 -> F12 and R -> T -> W -> Y
   const fLabels = actions.map((a) => a.label).filter((l) => /^F\d+$/.test(l));
@@ -3855,4 +3863,418 @@ test('v1.3.7 regression 2: offline dict blocks half-mixed CJK+Korean, skips untr
   assert.ok(zeroAiToast.message.includes('AI 번역 0개'));
   assert.ok(zeroAiToast.message.includes('미번역 5개'));
   assert.equal(forbiddenRe.test(zeroAiToast.message), false);
+});
+
+test('v1.3.8 regression 1: .physics3.json output param auto-exclusion and CJK/multilingual physics/chain/float/base/deform/loop noise filtering with watermark/switch protection', () => {
+  const physicsJson = {
+    Version: 3,
+    PhysicsSettings: [
+      {
+        Id: 'PhysicsSetting1',
+        Output: [
+          { Destination: { Target: 'Parameter', Id: 'ParamPhysDriven1' } },
+          { Destination: { Target: 'Parameter', Id: 'Param900' } },
+        ],
+      },
+      {
+        Id: 'PhysicsSetting2',
+        Output: [
+          { Destination: { Target: 'Parameter', Id: 'ParamSwitchButPhysicsDriven' } },
+        ],
+      },
+    ],
+  };
+
+  const extracted = extractPhysicsOutputParamIdsFromText(JSON.stringify(physicsJson));
+  assert.equal(extracted.has('ParamPhysDriven1'), true);
+  assert.equal(extracted.has('Param900'), true);
+  assert.equal(extracted.has('ParamSwitchButPhysicsDriven'), true);
+
+  // Full ZIP parse end-to-end check with .physics3.json + .cdi3.json
+  const model3 = {
+    Version: 3,
+    FileReferences: {
+      Moc: 'cat.moc3',
+      Textures: ['tex/texture_00.png'],
+      Physics: 'cat.physics3.json',
+      DisplayInfo: 'cat.cdi3.json',
+      Expressions: [{ Name: '微笑', File: 'exp/smile.exp3.json' }],
+    },
+  };
+  const cdi3 = {
+    Version: 3,
+    Parameters: [
+      // Physics output driven -> MUST be excluded regardless of name (even switch-like name!)
+      { Id: 'ParamPhysDriven1', Name: '猫耳' },
+      { Id: 'Param900', Name: '可爱挂件' },
+      { Id: 'ParamSwitchButPhysicsDriven', Name: '物理驱动开关' },
+      // Chinese physics/chain/float/base/deform/loop ghost params (Param123 style) -> MUST be excluded
+      { Id: 'Param101', Name: '裙链左1' },
+      { Id: 'Param102', Name: '猫爪物理L1' },
+      { Id: 'Param103', Name: '帽子底座1' },
+      { Id: 'Param104', Name: '猫悬浮X' },
+      { Id: 'Param105', Name: '大小变形水平X' },
+      { Id: 'Param106', Name: '眼泪循环1' },
+      { Id: 'Param107', Name: '头发飘动2' },
+      { Id: 'Param108', Name: '衣摆惯性' },
+      { Id: 'Param109', Name: '基座修正' },
+      { Id: 'Param110', Name: '瞳孔收缩' },
+      { Id: 'Param111', Name: 'FloatingChainOffset' },
+      { Id: 'Param112', Name: 'HairDeformDamp' },
+      // Unclassified raw Param123 when model already has .exp3.json -> MUST be excluded
+      { Id: 'Param113', Name: '内部辅助控制1' },
+      // Legitimate explicit switches & watermark (even if name contains base/chain) -> MUST be kept!
+      { Id: 'Param201', Name: '水印关闭' },
+      { Id: 'Param202', Name: '底座隐藏' },
+      { Id: 'Param203', Name: 'Watermark Base Toggle' },
+      { Id: 'Param204', Name: '外套开关' },
+    ],
+  };
+
+  const zipBytes = zipSync({
+    'cat/cat.model3.json': utf8Bytes(JSON.stringify(model3)),
+    'cat/cat.moc3': new Uint8Array([0x4d, 0x4f, 0x43, 0x33, 1, 2]),
+    'cat/tex/texture_00.png': new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    'cat/cat.physics3.json': utf8Bytes(JSON.stringify(physicsJson)),
+    'cat/cat.cdi3.json': utf8Bytes(JSON.stringify(cdi3)),
+    'cat/exp/smile.exp3.json': utf8Bytes('{"Type":"Live2D Expression","Parameters":[]}'),
+  });
+
+  const parsed = parseLive2dZipBytes(zipBytes);
+  const actions = parsed.metadata.quickActions ?? [];
+  const paramIds = new Set(actions.map((a) => a.parameterId).filter(Boolean));
+  const labels = new Set(actions.map((a) => a.label));
+
+  // Excluded physics outputs & noise params
+  for (const excludedId of [
+    'ParamPhysDriven1',
+    'Param900',
+    'ParamSwitchButPhysicsDriven',
+    'Param101',
+    'Param102',
+    'Param103',
+    'Param104',
+    'Param105',
+    'Param106',
+    'Param107',
+    'Param108',
+    'Param109',
+    'Param110',
+    'Param111',
+    'Param112',
+    'Param113',
+  ]) {
+    assert.equal(paramIds.has(excludedId), false, `${excludedId} must be excluded from quickActions`);
+  }
+
+  // Protected legitimate switches & formal expression preserved
+  assert.equal(labels.has('微笑'), true);
+  assert.equal(paramIds.has('Param201'), true, '水印关闭 must be kept');
+  assert.equal(paramIds.has('Param202'), true, '底座隐藏 explicit switch must not be false-filtered by 底座');
+  assert.equal(paramIds.has('Param203'), true, 'Watermark Base Toggle must not be false-filtered by base');
+  assert.equal(paramIds.has('Param204'), true, '外套开关 must be kept');
+
+  // Even in cdi3-only fallback mode (no vtube hotkeys, no .exp3.json), physics outputs and noise params stay excluded
+  // while non-physics human-named Param123 is allowed as fallback
+  const cdiOnlyActions = buildAutoLive2dQuickActions({
+    cdi3Meta: parseCdi3JsonText(
+      JSON.stringify({
+        Version: 3,
+        Parameters: [
+          { Id: 'ParamPhysDriven1', Name: '物理输出项' },
+          { Id: 'Param101', Name: '裙链左1' },
+          { Id: 'Param104', Name: '猫悬浮X' },
+          { Id: 'Param106', Name: '眼泪循环1' },
+          { Id: 'Param301', Name: '自定义动作A' },
+        ],
+      })
+    ),
+    expressions: [],
+    motionGroups: {},
+    physicsOutputParamIds: extracted,
+  });
+  assert.deepEqual(
+    cdiOnlyActions.map((a) => a.parameterId),
+    ['Param301']
+  );
+});
+
+test('v1.3.8 regression 2: vtube > exp3 > motion > cdi3 priority, no 64-item truncation (80+ items + 水印关闭), and 256 cap preservation', () => {
+  // 1) Coexisting same-name .exp3.json and cdi3 param -> .exp3.json wins over cdi3
+  const priorityActions = buildAutoLive2dQuickActions({
+    vtsMeta: {
+      hotkeys: [
+        { id: 'hk-1', name: '爱心眼', action: 'ToggleExpression', file: 'heart.exp3.json', triggers: ['LeftControl', 'N1'] },
+      ],
+      parameterMappings: [],
+    },
+    expressions: [
+      { name: 'heart', file: 'heart.exp3.json' },
+      { name: '猫耳开关', file: '猫耳开关.exp3.json' },
+      { name: '外套关闭', file: '外套关闭.exp3.json' },
+    ],
+    motionGroups: {
+      WaveHand: ['motions/wave.motion3.json'],
+    },
+    cdi3Meta: parseCdi3JsonText(
+      JSON.stringify({
+        Version: 3,
+        Parameters: [
+          { Id: 'ParamHeart', Name: '爱心眼' },
+          { Id: 'ParamCatEar', Name: '猫耳开关' },
+          { Id: 'ParamCoat', Name: '外套关闭' },
+          { Id: 'ParamWave', Name: 'WaveHand' },
+          { Id: 'ParamExtraToggle', Name: '眼镜开关' },
+        ],
+      })
+    ),
+  });
+
+  const heart = priorityActions.find((a) => a.label === '爱心眼');
+  const catEar = priorityActions.find((a) => a.label === '猫耳开关');
+  const coat = priorityActions.find((a) => a.label === '外套关闭');
+  const wave = priorityActions.find((a) => a.label === 'WaveHand');
+  const glasses = priorityActions.find((a) => a.label === '眼镜开关');
+
+  assert.equal(heart?.source, 'vtube');
+  assert.equal(catEar?.source, 'expression');
+  assert.equal(catEar?.expressionName, '猫耳开关');
+  assert.equal(catEar?.parameterId, undefined);
+  assert.equal(coat?.source, 'expression');
+  assert.equal(coat?.expressionName, '外套关闭');
+  assert.equal(wave?.source, 'expression');
+  assert.equal(wave?.motionGroup, 'WaveHand');
+  assert.equal(glasses?.source, 'cdi3');
+  assert.equal(glasses?.parameterId, 'ParamExtraToggle');
+
+  // 2) 85 real expressions/gimmicks + 水印关闭 -> ZERO 64-item truncation, watermark preserved & surfaced at top
+  const manyExpressions = Array.from({ length: 85 }, (_, i) => ({
+    name: `Gimmick_${String(i + 1).padStart(2, '0')}`,
+    file: `exp/Gimmick_${String(i + 1).padStart(2, '0')}.exp3.json`,
+  }));
+  manyExpressions.push({ name: '水印关闭', file: 'exp/水印关闭.exp3.json' });
+
+  const manyActions = buildAutoLive2dQuickActions({
+    expressions: manyExpressions,
+    motionGroups: {},
+  });
+  assert.equal(manyActions.length, 86, 'All 86 items (85 gimmicks + 水印关闭) must be preserved without 64-item cap');
+  assert.equal(manyActions[0].label, '水印关闭', 'Watermark switch must be surfaced first for easy discovery');
+  assert.equal(manyActions.some((a) => a.label === 'Gimmick 85'), true);
+
+  // 3) Extreme overflow (> 256 items): watermark + vtube + exp3 + motion preserved before filling remaining slots with cdi3
+  const overflowHotkeys = Array.from({ length: 10 }, (_, i) => ({
+    id: `hk-ov-${i + 1}`,
+    name: `Hotkey_${i + 1}`,
+    action: 'ToggleExpression',
+    file: `hk_${i + 1}.exp3.json`,
+    triggers: ['Ctrl', `F${(i % 12) + 1}`],
+  }));
+  const overflowExprs = Array.from({ length: 90 }, (_, i) => ({
+    name: `Expr_${i + 1}`,
+    file: `Expr_${i + 1}.exp3.json`,
+  }));
+  const overflowMotions = Object.fromEntries(
+    Array.from({ length: 10 }, (_, i) => [`Motion_${i + 1}`, [`Motion_${i + 1}.motion3.json`]])
+  );
+  const overflowCdiParams = [
+    ...Array.from({ length: 190 }, (_, i) => ({
+      Id: `ParamToggle${i + 1}`,
+      Name: `饰品开关${i + 1}`,
+    })),
+    { Id: 'ParamWatermark999', Name: '水印关闭' },
+  ];
+  const overflowActions = buildAutoLive2dQuickActions({
+    vtsMeta: { hotkeys: overflowHotkeys, parameterMappings: [] },
+    expressions: overflowExprs,
+    motionGroups: overflowMotions,
+    cdi3Meta: parseCdi3JsonText(JSON.stringify({ Version: 3, Parameters: overflowCdiParams })),
+  });
+  assert.equal(overflowActions.length, 256);
+  assert.equal(overflowActions[0].label, '水印关闭', 'Watermark switch must survive >256 overflow cap');
+  assert.equal(
+    overflowActions.filter((a) => a.source === 'vtube').length,
+    10,
+    'All vtube hotkeys must be preserved under 256 cap'
+  );
+  assert.equal(
+    overflowActions.filter((a) => a.source === 'expression' && a.expressionName).length,
+    90,
+    'All formal .exp3.json expressions must be preserved under 256 cap'
+  );
+  assert.equal(
+    overflowActions.filter((a) => a.source === 'expression' && a.motionGroup).length,
+    10,
+    'All non-idle motion groups must be preserved under 256 cap'
+  );
+});
+
+test('v1.3.8 regression 3: focus-scoped PC keyboard shortcut matcher (Ctrl+0 / LeftControl+N0 Digit+Numpad, Ctrl+F1~F12, Ctrl+Q, repeat/unfocused/editable guards)', () => {
+  const quickActions = [
+    {
+      id: 'act-wm',
+      label: '워터마크 끄기',
+      category: 'expression',
+      controlType: 'toggle',
+      source: 'vtube',
+      expressionName: 'N0',
+      hotkeyHint: 'LeftControl+N0',
+    },
+    {
+      id: 'act-zero',
+      label: '표정 5',
+      category: 'expression',
+      controlType: 'toggle',
+      source: 'vtube',
+      expressionName: 'N5',
+      hotkeyHint: 'Ctrl+5',
+    },
+    ...Array.from({ length: 12 }, (_, i) => ({
+      id: `act-f${i + 1}`,
+      label: `표정 F${i + 1}`,
+      category: 'expression',
+      controlType: 'toggle',
+      source: 'vtube',
+      expressionName: `F${i + 1}`,
+      hotkeyHint: `Ctrl+F${i + 1}`,
+    })),
+    {
+      id: 'act-q',
+      label: '고양이 귀',
+      category: 'prop',
+      controlType: 'toggle',
+      source: 'vtube',
+      expressionName: 'Q',
+      hotkeyHint: 'Ctrl+Q',
+    },
+    {
+      id: 'act-alt-shift',
+      label: '모자 전환',
+      category: 'outfit',
+      controlType: 'toggle',
+      source: 'vtube',
+      expressionName: 'H',
+      hotkeyHint: 'RightAlt+LeftShift+H',
+    },
+  ];
+
+  // 1) LeftControl+N0 matches BOTH Digit0 and Numpad0 (and Ctrl+0 parses equivalently)
+  const ctrl0Binding = parseHotkeyHint('Ctrl+0');
+  assert.ok(ctrl0Binding);
+  assert.equal(matchesHotkeyBinding(ctrl0Binding, { ctrlKey: true, code: 'Digit0', key: '0' }), true);
+  assert.equal(matchesHotkeyBinding(ctrl0Binding, { ctrlKey: true, code: 'Numpad0', key: '0' }), true);
+
+  assert.equal(
+    findMatchingQuickActionForKeyEvent({
+      stageFocused: true,
+      quickActions,
+      event: { ctrlKey: true, code: 'Digit0', key: '0' },
+    })?.id,
+    'act-wm'
+  );
+  assert.equal(
+    findMatchingQuickActionForKeyEvent({
+      stageFocused: true,
+      quickActions,
+      event: { ctrlKey: true, code: 'Numpad0', key: 'Insert' },
+    })?.id,
+    'act-wm'
+  );
+  assert.equal(
+    findMatchingQuickActionForKeyEvent({
+      stageFocused: true,
+      quickActions,
+      event: { ctrlKey: true, code: 'Numpad5', key: '5' },
+    })?.id,
+    'act-zero'
+  );
+
+  // 2) Ctrl+F1 through Ctrl+F12 exact matching
+  for (let i = 1; i <= 12; i++) {
+    const matched = findMatchingQuickActionForKeyEvent({
+      stageFocused: true,
+      quickActions,
+      event: { ctrlKey: true, code: `F${i}`, key: `F${i}` },
+    });
+    assert.equal(matched?.id, `act-f${i}`);
+  }
+
+  // 3) Ctrl+Q matches KeyQ even under Korean IME key='ㅂ', and RightAlt+LeftShift+H matches alt+shift+KeyH
+  assert.equal(
+    findMatchingQuickActionForKeyEvent({
+      stageFocused: true,
+      quickActions,
+      event: { ctrlKey: true, code: 'KeyQ', key: 'ㅂ' },
+    })?.id,
+    'act-q'
+  );
+  assert.equal(
+    findMatchingQuickActionForKeyEvent({
+      stageFocused: true,
+      quickActions,
+      event: { altKey: true, shiftKey: true, code: 'KeyH', key: 'H' },
+    })?.id,
+    'act-alt-shift'
+  );
+
+  // 4) Unregistered combos or extra modifiers pass through untouched (return null)
+  assert.equal(
+    findMatchingQuickActionForKeyEvent({
+      stageFocused: true,
+      quickActions,
+      event: { ctrlKey: true, code: 'KeyC', key: 'c' },
+    }),
+    null
+  );
+  assert.equal(
+    findMatchingQuickActionForKeyEvent({
+      stageFocused: true,
+      quickActions,
+      event: { ctrlKey: true, shiftKey: true, code: 'KeyQ', key: 'Q' },
+    }),
+    null
+  );
+
+  // 5) Guardrails: stageFocused=false, event.repeat=true, and editable targets (INPUT/TEXTAREA/contenteditable) NEVER trigger
+  assert.equal(
+    findMatchingQuickActionForKeyEvent({
+      stageFocused: false,
+      quickActions,
+      event: { ctrlKey: true, code: 'Digit0', key: '0' },
+    }),
+    null
+  );
+  assert.equal(
+    findMatchingQuickActionForKeyEvent({
+      stageFocused: true,
+      quickActions,
+      event: { ctrlKey: true, code: 'Digit0', key: '0', repeat: true },
+    }),
+    null
+  );
+  assert.equal(isEditableKeyboardTarget({ tagName: 'INPUT' }), true);
+  assert.equal(isEditableKeyboardTarget({ tagName: 'TEXTAREA' }), true);
+  assert.equal(isEditableKeyboardTarget({ tagName: 'DIV', isContentEditable: true }), true);
+  assert.equal(isEditableKeyboardTarget({ tagName: 'SECTION', isContentEditable: false }), false);
+  for (const editableTarget of [
+    { tagName: 'INPUT' },
+    { tagName: 'TEXTAREA' },
+    { tagName: 'DIV', isContentEditable: true },
+  ]) {
+    assert.equal(
+      findMatchingQuickActionForKeyEvent({
+        stageFocused: true,
+        quickActions,
+        event: { ctrlKey: true, code: 'KeyQ', key: 'q', target: editableTarget },
+      }),
+      null
+    );
+  }
+
+  // 6) Verify StageCanvas wires tabIndex={0}, outline-none, Escape blur, and focus-scoped keydown handler
+  const stageSrc = fs.readFileSync(path.join(rootDir, 'src', 'components', 'StageCanvas.tsx'), 'utf8');
+  assert.ok(stageSrc.includes('tabIndex={0}'), 'StageCanvas container must be focusable via tabIndex={0}');
+  assert.ok(stageSrc.includes('outline-none'), 'StageCanvas container must suppress ugly focus outline');
+  assert.ok(stageSrc.includes("e.key === 'Escape'"), 'StageCanvas must release focus on Escape');
+  assert.ok(stageSrc.includes('findMatchingQuickActionForKeyEvent'), 'StageCanvas must use focus-scoped hotkey matcher');
 });

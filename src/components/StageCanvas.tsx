@@ -33,6 +33,10 @@ import { normalizeVtsInitialViewerTransform } from '../avatars/vtsPackParser.ts'
 import { getCompanionStorage } from '../services/companionStorage.ts';
 import { resolveGimmickDisplayLabel } from '../services/gimmickLabelService.ts';
 import {
+  findMatchingQuickActionForKeyEvent,
+  isEditableKeyboardTarget,
+} from '../services/hotkeyMatcher.ts';
+import {
   SILENT_LIP_SYNC_FRAME,
   evaluateSpeechLipSyncCurve,
 } from '../services/lipSyncEngine.ts';
@@ -205,6 +209,7 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
   const [typedLength, setTypedLength] = useState(0);
   const [touchReaction, setTouchReaction] = useState<AvatarTouchReaction | null>(null);
   const [panMode, setPanMode] = useState(false);
+  const [stageKeyboardFocused, setStageKeyboardFocused] = useState(false);
   const [quickActionsOpen, setQuickActionsOpen] = useState(false);
   const [quickActionFilter, setQuickActionFilter] = useState<'all' | 'expression' | 'prop' | 'motion'>('all');
   const [quickActionQuery, setQuickActionQuery] = useState('');
@@ -849,6 +854,10 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
   const handleAvatarPointerDown = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
       if (!avatarPack) return;
+      if (!overlayMode || e.button === 0) {
+        stageContainerRef.current?.focus({ preventScroll: true });
+        setStageKeyboardFocused(true);
+      }
       if (overlayMode) {
         if (e.button !== 0) return;
         try {
@@ -1267,6 +1276,76 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
     [onUserInteraction]
   );
 
+  // Deactivate stage keyboard shortcuts whenever user clicks outside the stage or switches windows
+  useEffect(() => {
+    if (!stageKeyboardFocused) return;
+    const handleDocumentPointerDown = (ev: PointerEvent) => {
+      const target = ev.target as Node | null;
+      if (!target || !stageContainerRef.current?.contains(target)) {
+        setStageKeyboardFocused(false);
+        if (stageContainerRef.current && document.activeElement === stageContainerRef.current) {
+          stageContainerRef.current.blur();
+        }
+      }
+    };
+    const handleWindowBlur = () => {
+      setStageKeyboardFocused(false);
+    };
+    document.addEventListener('pointerdown', handleDocumentPointerDown, true);
+    window.addEventListener('blur', handleWindowBlur);
+    return () => {
+      document.removeEventListener('pointerdown', handleDocumentPointerDown, true);
+      window.removeEventListener('blur', handleWindowBlur);
+    };
+  }, [stageKeyboardFocused]);
+
+  const handleStageFocus = useCallback((e: React.FocusEvent<HTMLElement>) => {
+    if (isEditableKeyboardTarget(e.target)) {
+      setStageKeyboardFocused(false);
+      return;
+    }
+    setStageKeyboardFocused(true);
+  }, []);
+
+  const handleStageBlur = useCallback((e: React.FocusEvent<HTMLElement>) => {
+    const nextTarget = e.relatedTarget as Node | null;
+    if (
+      !nextTarget ||
+      !stageContainerRef.current?.contains(nextTarget) ||
+      isEditableKeyboardTarget(nextTarget as EventTarget)
+    ) {
+      setStageKeyboardFocused(false);
+    }
+  }, []);
+
+  const handleStageKeyDown = useCallback(
+    (e: React.KeyboardEvent<HTMLElement>) => {
+      if (e.key === 'Escape') {
+        setStageKeyboardFocused(false);
+        const activeEl = document.activeElement as HTMLElement | null;
+        if (activeEl && stageContainerRef.current?.contains(activeEl)) {
+          activeEl.blur();
+        }
+        stageContainerRef.current?.blur();
+        return;
+      }
+
+      if (!avatarPack || quickActions.length === 0) return;
+
+      const matchedAction = findMatchingQuickActionForKeyEvent({
+        stageFocused: stageKeyboardFocused,
+        quickActions,
+        event: e.nativeEvent,
+      });
+      if (!matchedAction) return;
+
+      e.preventDefault();
+      e.stopPropagation();
+      handleTriggerQuickAction(matchedAction);
+    },
+    [avatarPack, quickActions, stageKeyboardFocused, handleTriggerQuickAction]
+  );
+
   const handleQuickSliderChange = useCallback(
     (action: Live2dQuickAction, value: number) => {
       onUserInteraction?.();
@@ -1339,7 +1418,8 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
 
   const filteredQuickActions = useMemo(() => {
     const query = quickActionQuery.trim().toLowerCase();
-    return quickActions.filter((action) => {
+    const watermarkRe = /(水印|watermark|워터마크)/i;
+    const matched = quickActions.filter((action) => {
       if (quickActionFilter === 'expression' && action.category !== 'expression') {
         return false;
       }
@@ -1361,6 +1441,17 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
       }
       return true;
     });
+    return [...matched].sort((a, b) => {
+      const aLabel = resolveGimmickDisplayLabel(a, avatarPack?.gimmickDisplayLabels);
+      const bLabel = resolveGimmickDisplayLabel(b, avatarPack?.gimmickDisplayLabels);
+      const aWatermark = watermarkRe.test(`${aLabel} ${a.label} ${a.originalLabel ?? ''} ${a.expressionName ?? ''} ${a.parameterId ?? ''}`)
+        ? 0
+        : 1;
+      const bWatermark = watermarkRe.test(`${bLabel} ${b.label} ${b.originalLabel ?? ''} ${b.expressionName ?? ''} ${b.parameterId ?? ''}`)
+        ? 0
+        : 1;
+      return aWatermark - bWatermark;
+    });
   }, [quickActions, quickActionFilter, quickActionQuery, avatarPack?.gimmickDisplayLabels]);
 
   const activeToggleCount = Object.values(activeQuickToggles).filter(Boolean).length;
@@ -1368,13 +1459,19 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
   return (
     <section
       ref={stageContainerRef}
+      tabIndex={0}
+      data-stage-focused={stageKeyboardFocused ? 'true' : undefined}
       data-stage-lighting={overlayMode ? 'off' : (activeLightingTone ?? 'off')}
       data-overlay-stage={overlayMode ? 'true' : undefined}
+      onFocus={handleStageFocus}
+      onBlur={handleStageBlur}
+      onKeyDown={handleStageKeyDown}
       onPointerMove={handlePointerMove}
       onPointerLeave={handlePointerLeave}
+      style={{ outline: 'none' }}
       className={`${
         overlayMode ? 'companion-overlay-stage' : 'stage-aurora-backdrop'
-      } relative flex flex-1 flex-col overflow-hidden`}
+      } relative flex flex-1 flex-col overflow-hidden outline-none focus:outline-none focus-visible:outline-none`}
     >
       {/* Persistent 44x44 touch-target restore button in Compact View */}
       {!overlayMode && compactMode && (
