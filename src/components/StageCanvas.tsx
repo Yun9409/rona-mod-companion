@@ -150,6 +150,8 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
   const [touchReaction, setTouchReaction] = useState<AvatarTouchReaction | null>(null);
   const [panMode, setPanMode] = useState(false);
   const [quickActionsOpen, setQuickActionsOpen] = useState(false);
+  const [quickActionFilter, setQuickActionFilter] = useState<'all' | 'expression' | 'prop' | 'motion'>('all');
+  const [quickActionQuery, setQuickActionQuery] = useState('');
   const [activeQuickToggles, setActiveQuickToggles] = useState<Record<string, boolean>>({});
   const [quickSliderValues, setQuickSliderValues] = useState<Record<string, number>>({});
   const [lightingClockTick, setLightingClockTick] = useState(() => Date.now());
@@ -192,6 +194,8 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
     viewerTransformRef.current = initial;
     setPanMode(false);
     setQuickActionsOpen(false);
+    setQuickActionFilter('all');
+    setQuickActionQuery('');
     setActiveQuickToggles({});
     setQuickSliderValues({});
     recentTapTimestampsRef.current = [];
@@ -957,6 +961,31 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
     Math.abs(viewerTransform.offsetX - getDefaultTransformForPack(avatarPack).offsetX) > 0.01 ||
     Math.abs(viewerTransform.offsetY - getDefaultTransformForPack(avatarPack).offsetY) > 0.01;
 
+  const filteredQuickActions = useMemo(() => {
+    const query = quickActionQuery.trim().toLowerCase();
+    return quickActions.filter((action) => {
+      if (quickActionFilter === 'expression' && action.category !== 'expression') {
+        return false;
+      }
+      if (
+        quickActionFilter === 'prop' &&
+        action.category !== 'prop' &&
+        action.category !== 'outfit' &&
+        action.category !== 'parameter'
+      ) {
+        return false;
+      }
+      if (quickActionFilter === 'motion' && action.category !== 'motion') {
+        return false;
+      }
+      if (query) {
+        const hay = `${action.label} ${action.expressionName ?? ''} ${action.parameterId ?? ''}`.toLowerCase();
+        return hay.includes(query);
+      }
+      return true;
+    });
+  }, [quickActions, quickActionFilter, quickActionQuery]);
+
   const activeToggleCount = Object.values(activeQuickToggles).filter(Boolean).length;
 
   return (
@@ -1139,15 +1168,20 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
         {!compactMode && avatarPack && quickActionsOpen && quickActions.length > 0 && (
           <div
             data-quick-actions-panel="true"
-            className={`kora-glass-modal absolute inset-x-3 z-30 flex max-h-60 flex-col gap-2.5 overflow-y-auto rounded-2xl p-3 sm:left-3 sm:right-auto sm:w-96 ${
+            className={`kora-glass-modal absolute inset-x-3 z-30 flex max-h-[42vh] flex-col gap-2.5 overflow-x-hidden overflow-y-auto rounded-2xl p-3 sm:left-3 sm:right-auto sm:w-96 ${
               settings.displayMode === 'bubble' ? 'bottom-16' : 'top-16'
             }`}
           >
             <div className="flex items-center justify-between gap-2">
-              <span className="text-[13px] font-bold" style={{ color: 'var(--kora-text)' }}>
-                빠른 액션 · 소품과 표정
-              </span>
-              <div className="flex items-center gap-1.5">
+              <div className="flex min-w-0 items-center gap-2">
+                <span className="truncate text-[13px] font-bold" style={{ color: 'var(--kora-text)' }}>
+                  빠른 액션 · 소품과 표정
+                </span>
+                <span className="shrink-0 text-xs tabular-nums" style={{ color: 'var(--kora-text-muted)' }}>
+                  {filteredQuickActions.length}개
+                </span>
+              </div>
+              <div className="flex shrink-0 items-center gap-1.5">
                 <button
                   type="button"
                   onClick={handleResetQuickActions}
@@ -1166,10 +1200,44 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
               </div>
             </div>
 
+            {quickActions.length > 12 && (
+              <div className="flex flex-col gap-2">
+                <input
+                  type="text"
+                  aria-label="빠른 액션 검색"
+                  value={quickActionQuery}
+                  onChange={(e) => setQuickActionQuery(e.target.value)}
+                  placeholder="표정 · 소품 이름으로 검색..."
+                  className="kora-input w-full text-xs"
+                />
+                <div className="grid grid-cols-4 gap-1.5">
+                  {(
+                    [
+                      { key: 'all', label: '전체' },
+                      { key: 'expression', label: '표정' },
+                      { key: 'prop', label: '소품' },
+                      { key: 'motion', label: '모션' },
+                    ] as const
+                  ).map((tab) => (
+                    <button
+                      key={tab.key}
+                      type="button"
+                      onClick={() => setQuickActionFilter(tab.key)}
+                      className={`rounded-xl px-2 text-xs ${
+                        quickActionFilter === tab.key ? 'kora-btn-tonal' : 'kora-btn-glass'
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
             {/* Toggle & Trigger Pills */}
-            {quickActions.some((a) => a.controlType !== 'slider') && (
+            {filteredQuickActions.some((a) => a.controlType !== 'slider') && (
               <div className="grid grid-cols-2 gap-1.5">
-                {quickActions
+                {filteredQuickActions
                   .filter((a) => a.controlType !== 'slider')
                   .map((action) => {
                     const isOn = Boolean(activeQuickToggles[action.id]);
@@ -1189,8 +1257,14 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
               </div>
             )}
 
+            {filteredQuickActions.length === 0 && (
+              <p className="py-2 text-center text-xs" style={{ color: 'var(--kora-text-muted)' }}>
+                조건에 맞는 표정이나 소품이 없습니다.
+              </p>
+            )}
+
             {/* Continuous Parameter Sliders */}
-            {quickActions
+            {filteredQuickActions
               .filter((a) => a.controlType === 'slider')
               .map((action) => {
                 const min = action.minValue ?? 0;

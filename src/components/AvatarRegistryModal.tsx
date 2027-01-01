@@ -22,9 +22,12 @@ import {
 } from 'lucide-react';
 import {
   Live2dPackValidationError,
-  listLive2dModelCandidates,
+  extractNormalizedLive2dZipIndex,
+  listLive2dModelCandidatesFromIndex,
+  parseLive2dFromZipIndex,
   parseLive2dZipBytes,
   type Live2dModelCandidate,
+  type Live2dNormalizedZipIndex,
 } from '../avatars/live2dPackParser.ts';
 import { SpinePackValidationError, parseSpineZipBytes } from '../avatars/spinePackParser.ts';
 import { VrmPackValidationError, parseVrmBytes } from '../avatars/vrmPackParser.ts';
@@ -37,7 +40,7 @@ import {
 import { getCompanionStorage } from '../services/companionStorage.ts';
 import { generateExpressionVariant, resizeImageToSprite } from '../services/spriteGenerator.ts';
 import {
-  inspectLive2dZipTextureReport,
+  analyzeArchiveTextureOptimization,
   optimizeLive2dZipTextures,
   type TextureOptimizationReport,
 } from '../services/textureOptimizer.ts';
@@ -138,14 +141,18 @@ export const AvatarRegistryModal: React.FC<AvatarRegistryModalProps> = ({
   const [importingPackZip, setImportingPackZip] = useState(false);
   const [exportingPackId, setExportingPackId] = useState<string | null>(null);
   const [optimizingTextures, setOptimizingTextures] = useState(false);
+  const [optimizeProgressText, setOptimizeProgressText] = useState('');
   const [optimizeFormat, setOptimizeFormat] = useState<'image/webp' | 'image/png'>('image/webp');
   const [pendingLive2dImport, setPendingLive2dImport] = useState<{
     fileName: string;
     zipBytes: Uint8Array;
+    zipIndex: Live2dNormalizedZipIndex;
     candidates: Live2dModelCandidate[];
     selectedModelPath: string;
+    referencedTexturePaths: string[];
     textureReport: TextureOptimizationReport;
   } | null>(null);
+  const [quickActionsExpanded, setQuickActionsExpanded] = useState(false);
   const [customQuickParamId, setCustomQuickParamId] = useState('');
   const [customQuickLabel, setCustomQuickLabel] = useState('');
   const [customQuickControl, setCustomQuickControl] = useState<'toggle' | 'slider'>('toggle');
@@ -381,34 +388,47 @@ export const AvatarRegistryModal: React.FC<AvatarRegistryModalProps> = ({
       rawZipBytes: Uint8Array,
       fileName: string,
       selectedModelPath?: string,
-      shouldOptimize = false
+      shouldOptimize = false,
+      preExtractedIndex?: Live2dNormalizedZipIndex,
+      referencedTexturePaths?: string[]
     ) => {
       setImportingZip(true);
       setZipError(null);
+      setOptimizeProgressText('');
       try {
         let finalZipBytes = rawZipBytes;
         let optimizedNotice = '';
+        let parsed = preExtractedIndex
+          ? parseLive2dFromZipIndex(preExtractedIndex, { modelJsonPath: selectedModelPath })
+          : parseLive2dZipBytes(rawZipBytes, { modelJsonPath: selectedModelPath });
 
         if (shouldOptimize) {
           setOptimizingTextures(true);
           try {
-            const optRes = await optimizeLive2dZipTextures(rawZipBytes, {
+            const targetTextures = referencedTexturePaths ?? parsed.metadata.texturePaths;
+            const optRes = await optimizeLive2dZipTextures(preExtractedIndex ?? rawZipBytes, {
               maxDimension: 2048,
               format: optimizeFormat,
               quality: 0.88,
+              originalByteLength: rawZipBytes.byteLength,
+              modelJsonPath: parsed.metadata.modelJsonPath,
+              referencedTexturePaths: targetTextures,
+              onProgress: (done, total) => {
+                setOptimizeProgressText(`텍스처 최적화 ${done} / ${total}`);
+              },
             });
             finalZipBytes = optRes.zipBytes;
+            parsed = parseLive2dZipBytes(finalZipBytes, {
+              modelJsonPath: parsed.metadata.modelJsonPath,
+            });
             if (optRes.resizedCount > 0 || optRes.convertedCount > 0) {
               optimizedNotice = ` 텍스처 ${optRes.updatedPaths.length}장을 최대 2048px로 최적화해 ${formatMegabytes(optRes.savedBytes)}를 절감했습니다.`;
             }
           } finally {
             setOptimizingTextures(false);
+            setOptimizeProgressText('');
           }
         }
-
-        const parsed = parseLive2dZipBytes(finalZipBytes, {
-          modelJsonPath: selectedModelPath,
-        });
 
         let thumbBytes: Uint8Array | undefined;
         let thumbMime: string | undefined;
@@ -469,11 +489,15 @@ export const AvatarRegistryModal: React.FC<AvatarRegistryModalProps> = ({
             : err instanceof Error
               ? err.message
               : 'Live2D 압축 팩 검증에 실패했습니다.';
+        if (err instanceof Live2dPackValidationError) {
+          setPendingLive2dImport(null);
+        }
         setZipError(msg);
         onToast(msg, 'error');
       } finally {
         setImportingZip(false);
         setOptimizingTextures(false);
+        setOptimizeProgressText('');
       }
     },
     [live2dName, optimizeFormat, storage, onSelectAvatar, onPacksChanged, cubismCoreMeta, onToast]
@@ -485,31 +509,56 @@ export const AvatarRegistryModal: React.FC<AvatarRegistryModalProps> = ({
       e.target.value = '';
       if (!file) return;
       setImportingZip(true);
+      setPendingLive2dImport(null);
       setZipError(null);
       try {
         const zipBytes = new Uint8Array(await file.arrayBuffer());
-        const candidates = listLive2dModelCandidates(zipBytes);
+        const zipIndex = extractNormalizedLive2dZipIndex(zipBytes);
+        const candidates = listLive2dModelCandidatesFromIndex(zipIndex);
         if (candidates.length === 0) {
           throw new Live2dPackValidationError(
             'MISSING_MODEL3',
             '압축 파일 안에서 .model3.json 설정 파일을 찾을 수 없습니다.'
           );
         }
-        const textureReport = inspectLive2dZipTextureReport(zipBytes, 2048);
+
+        // Validate candidate model structure BEFORE showing any optimization warning card
+        const initialModelPath = candidates[0].modelJsonPath;
+        const parsedPreview = parseLive2dFromZipIndex(zipIndex, {
+          modelJsonPath: initialModelPath,
+        });
+
+        const textureReport = analyzeArchiveTextureOptimization(
+          zipIndex.files,
+          zipBytes.byteLength,
+          {
+            maxDimension: 2048,
+            referencedTexturePaths: parsedPreview.metadata.texturePaths,
+          }
+        );
 
         if (candidates.length > 1 || textureReport.needsOptimization) {
           setPendingLive2dImport({
             fileName: file.name,
             zipBytes,
+            zipIndex,
             candidates,
-            selectedModelPath: candidates[0].modelJsonPath,
+            selectedModelPath: parsedPreview.metadata.modelJsonPath,
+            referencedTexturePaths: parsedPreview.metadata.texturePaths,
             textureReport,
           });
           setImportingZip(false);
           return;
         }
 
-        await commitLive2dZipArchive(zipBytes, file.name, candidates[0].modelJsonPath, false);
+        await commitLive2dZipArchive(
+          zipBytes,
+          file.name,
+          parsedPreview.metadata.modelJsonPath,
+          false,
+          zipIndex,
+          parsedPreview.metadata.texturePaths
+        );
       } catch (err) {
         const msg =
           err instanceof Live2dPackValidationError
@@ -517,6 +566,7 @@ export const AvatarRegistryModal: React.FC<AvatarRegistryModalProps> = ({
             : err instanceof Error
               ? err.message
               : 'Live2D 압축 팩 검증에 실패했습니다.';
+        setPendingLive2dImport(null);
         setZipError(msg);
         onToast(msg, 'error');
         setImportingZip(false);
@@ -525,10 +575,43 @@ export const AvatarRegistryModal: React.FC<AvatarRegistryModalProps> = ({
     [commitLive2dZipArchive, onToast]
   );
 
+  const handleSelectPendingLive2dCandidate = useCallback(
+    (modelJsonPath: string) => {
+      setZipError(null);
+      setPendingLive2dImport((prev) => {
+        if (!prev) return null;
+        try {
+          const parsed = parseLive2dFromZipIndex(prev.zipIndex, { modelJsonPath });
+          const textureReport = analyzeArchiveTextureOptimization(
+            prev.zipIndex.files,
+            prev.zipBytes.byteLength,
+            {
+              maxDimension: 2048,
+              referencedTexturePaths: parsed.metadata.texturePaths,
+            }
+          );
+          return {
+            ...prev,
+            selectedModelPath: parsed.metadata.modelJsonPath,
+            referencedTexturePaths: parsed.metadata.texturePaths,
+            textureReport,
+          };
+        } catch (err) {
+          const msg =
+            err instanceof Error ? err.message : '선택한 모델 구성을 해석하지 못했습니다.';
+          setZipError(msg);
+          return { ...prev, selectedModelPath: modelJsonPath };
+        }
+      });
+    },
+    []
+  );
+
   const handleOptimizeExistingLive2dPack = useCallback(
     async (pack: AvatarPackRecord) => {
       if (!pack.archiveBlobKey || optimizingTextures) return;
       setOptimizingTextures(true);
+      setOptimizeProgressText('');
       try {
         const rec = await storage.readBlobBytes(pack.archiveBlobKey);
         if (!rec) {
@@ -538,6 +621,11 @@ export const AvatarRegistryModal: React.FC<AvatarRegistryModalProps> = ({
           maxDimension: 2048,
           format: optimizeFormat,
           quality: 0.88,
+          modelJsonPath: pack.live2dMeta?.modelJsonPath,
+          referencedTexturePaths: pack.live2dMeta?.texturePaths,
+          onProgress: (done, total) => {
+            setOptimizeProgressText(`텍스처 최적화 ${done} / ${total}`);
+          },
         });
         if (optRes.updatedPaths.length === 0) {
           onToast('모든 텍스처가 이미 2048px 이하 최적 크기입니다.', 'info');
@@ -556,6 +644,7 @@ export const AvatarRegistryModal: React.FC<AvatarRegistryModalProps> = ({
         onToast(err instanceof Error ? err.message : '텍스처 최적화에 실패했습니다.', 'error');
       } finally {
         setOptimizingTextures(false);
+        setOptimizeProgressText('');
       }
     },
     [optimizingTextures, optimizeFormat, storage, onPacksChanged, onToast]
@@ -1128,11 +1217,7 @@ export const AvatarRegistryModal: React.FC<AvatarRegistryModalProps> = ({
                                 <button
                                   key={cand.modelJsonPath}
                                   type="button"
-                                  onClick={() =>
-                                    setPendingLive2dImport((prev) =>
-                                      prev ? { ...prev, selectedModelPath: cand.modelJsonPath } : null
-                                    )
-                                  }
+                                  onClick={() => handleSelectPendingLive2dCandidate(cand.modelJsonPath)}
                                   className={`flex flex-col items-start gap-1 rounded-xl border px-3 py-2.5 text-left text-xs ${
                                     picked ? 'kora-btn-tonal' : 'kora-btn-glass'
                                   }`}
@@ -1209,17 +1294,21 @@ export const AvatarRegistryModal: React.FC<AvatarRegistryModalProps> = ({
                                 pendingLive2dImport.zipBytes,
                                 pendingLive2dImport.fileName,
                                 pendingLive2dImport.selectedModelPath,
-                                true
+                                true,
+                                pendingLive2dImport.zipIndex,
+                                pendingLive2dImport.referencedTexturePaths
                               )
                             }
-                            className="kora-btn-primary inline-flex items-center justify-center gap-1.5 rounded-xl px-3 text-xs"
+                            className="kora-btn-primary inline-flex items-center justify-center gap-1.5 rounded-xl px-3 text-xs tabular-nums"
                           >
                             {optimizingTextures ? (
                               <Loader2 className="h-4 w-4 animate-spin" />
                             ) : (
                               <Sparkles className="h-4 w-4" />
                             )}
-                            2048px 최적화 후 저장
+                            {optimizingTextures && optimizeProgressText
+                              ? optimizeProgressText
+                              : '2048px 최적화 후 저장'}
                           </button>
                         )}
                         <button
@@ -1230,7 +1319,9 @@ export const AvatarRegistryModal: React.FC<AvatarRegistryModalProps> = ({
                               pendingLive2dImport.zipBytes,
                               pendingLive2dImport.fileName,
                               pendingLive2dImport.selectedModelPath,
-                              false
+                              false,
+                              pendingLive2dImport.zipIndex,
+                              pendingLive2dImport.referencedTexturePaths
                             )
                           }
                           className={`inline-flex items-center justify-center gap-1.5 rounded-xl px-3 text-xs ${
@@ -1942,56 +2033,73 @@ export const AvatarRegistryModal: React.FC<AvatarRegistryModalProps> = ({
                     </span>
                   </div>
 
-                  {(editingPack.live2dQuickActions ?? editingPack.live2dMeta.quickActions ?? []).length === 0 ? (
-                    <p className="text-xs" style={{ color: 'var(--kora-text-muted)' }}>
-                      자동 감지된 소품·의상·표정 기믹이 없습니다. 아래에서 파라미터를 직접 추가할 수 있습니다.
-                    </p>
-                  ) : (
-                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                      {(editingPack.live2dQuickActions ?? editingPack.live2dMeta.quickActions ?? []).map((act) => (
-                        <div
-                          key={act.id}
-                          className="flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs"
-                          style={{
-                            backgroundColor: 'var(--kora-surface-1)',
-                            borderColor: 'var(--kora-border)',
-                          }}
-                        >
-                          <div className="min-w-0 flex-1">
-                            <p className="truncate font-semibold" style={{ color: 'var(--kora-text)' }}>
-                              {act.label}
-                            </p>
-                            <p className="truncate" style={{ color: 'var(--kora-text-muted)' }}>
-                              {act.controlType === 'slider'
-                                ? '슬라이더'
-                                : act.controlType === 'trigger'
-                                  ? '모션 실행'
-                                  : '토글'}
-                              {act.parameterId ? ` · ${act.parameterId}` : ''}
-                              {act.hotkeyHint ? ` · ${act.hotkeyHint}` : ''}
-                            </p>
-                          </div>
+                  {(() => {
+                    const allQuick =
+                      editingPack.live2dQuickActions ?? editingPack.live2dMeta.quickActions ?? [];
+                    if (allQuick.length === 0) {
+                      return (
+                        <p className="text-xs" style={{ color: 'var(--kora-text-muted)' }}>
+                          자동 감지된 소품·의상·표정 기믹이 없습니다. 아래에서 파라미터를 직접 추가할 수 있습니다.
+                        </p>
+                      );
+                    }
+                    const visibleQuick = quickActionsExpanded ? allQuick : allQuick.slice(0, 8);
+                    return (
+                      <div className="flex flex-col gap-2">
+                        <div className="grid max-h-72 grid-cols-1 gap-2 overflow-y-auto pr-0.5 sm:grid-cols-2">
+                          {visibleQuick.map((act) => (
+                            <div
+                              key={act.id}
+                              className="flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs"
+                              style={{
+                                backgroundColor: 'var(--kora-surface-1)',
+                                borderColor: 'var(--kora-border)',
+                              }}
+                            >
+                              <div className="min-w-0 flex-1">
+                                <p className="truncate font-semibold" style={{ color: 'var(--kora-text)' }}>
+                                  {act.label}
+                                </p>
+                                <p className="truncate" style={{ color: 'var(--kora-text-muted)' }}>
+                                  {act.controlType === 'slider'
+                                    ? '슬라이더'
+                                    : act.controlType === 'trigger'
+                                      ? '모션 실행'
+                                      : '토글'}
+                                  {act.parameterId ? ` · ${act.parameterId}` : ''}
+                                  {act.hotkeyHint ? ` · ${act.hotkeyHint}` : ''}
+                                </p>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  void handleUpdateLive2dQuickActions(
+                                    editingPack,
+                                    allQuick.filter((item) => item.id !== act.id)
+                                  );
+                                }}
+                                className="touch-target rounded-lg kora-btn-danger-soft"
+                                aria-label={`${act.label} 빠른 액션 제거`}
+                              >
+                                <Trash2 className="h-4 w-4" />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                        {allQuick.length > 8 && (
                           <button
                             type="button"
-                            onClick={() => {
-                              const currentList =
-                                editingPack.live2dQuickActions ??
-                                editingPack.live2dMeta?.quickActions ??
-                                [];
-                              void handleUpdateLive2dQuickActions(
-                                editingPack,
-                                currentList.filter((item) => item.id !== act.id)
-                              );
-                            }}
-                            className="touch-target rounded-lg kora-btn-danger-soft"
-                            aria-label={`${act.label} 빠른 액션 제거`}
+                            onClick={() => setQuickActionsExpanded((prev) => !prev)}
+                            className="kora-btn-glass w-full rounded-xl px-3 text-xs tabular-nums"
                           >
-                            <Trash2 className="h-4 w-4" />
+                            {quickActionsExpanded
+                              ? `기믹 목록 접기 · 상위 8개만 보기`
+                              : `전체 ${allQuick.length}개 기믹 펼치기`}
                           </button>
-                        </div>
-                      ))}
-                    </div>
-                  )}
+                        )}
+                      </div>
+                    );
+                  })()}
 
                   <div className="grid grid-cols-1 gap-2 sm:grid-cols-4">
                     {(editingPack.live2dMeta.cdi3Meta?.parameters.length ?? 0) > 0 ? (

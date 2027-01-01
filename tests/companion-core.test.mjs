@@ -14,8 +14,10 @@ import {
 import {
   Live2dPackValidationError,
   classifyLive2dHitAreaRegion,
+  extractNormalizedLive2dZipIndex,
   listLive2dModelCandidates,
   normalizeLive2dArchivePath,
+  parseLive2dFromZipIndex,
   parseLive2dZipBytes,
 } from '../src/avatars/live2dPackParser.ts';
 import {
@@ -59,6 +61,7 @@ import {
 } from '../src/avatars/avatarAdapter.ts';
 import {
   analyzeArchiveTextureOptimization,
+  inspectLive2dZipTextureReport,
   optimizeLive2dZipTextures,
   readImageDimensions,
 } from '../src/services/textureOptimizer.ts';
@@ -526,7 +529,7 @@ test('manifest.json: enforces 6 minimal permissions and excludes models permissi
 
   assert.equal(manifest.schemaVersion, '1.0');
   assert.equal(manifest.id, 'rona-mod-companion');
-  assert.equal(manifest.version, '1.3.1');
+  assert.equal(manifest.version, '1.3.2');
   assert.equal(manifest.entry, 'index.html');
   assert.equal(manifest.mode, 'workspace-tile');
   assert.equal(manifest.repo, 'Yun9409/rona-mod-companion');
@@ -1617,4 +1620,345 @@ test('live2dPhysicsSolver: resting gravity converges to 0 without hair flip, swa
   vals.fill(0);
   solver.evaluate(store, idxMap, 1 / 60);
   assert.equal(vals[idxMap.get('ParamHairFront')], 0);
+});
+
+function buildLegacyRawNameZip(entries) {
+  const zipInput = {};
+  const patches = [];
+  let seq = 0;
+
+  for (const entry of entries) {
+    if (entry.rawNameBytes) {
+      const placeholder = `P${String(seq++).padStart(4, '0')}`.padEnd(entry.rawNameBytes.length, 'X');
+      assert.equal(placeholder.length, entry.rawNameBytes.length);
+      zipInput[placeholder] = entry.data;
+      patches.push({ placeholderBytes: utf8Bytes(placeholder), replacementBytes: entry.rawNameBytes });
+    } else {
+      zipInput[entry.name] = entry.data;
+    }
+  }
+
+  const zipped = zipSync(zipInput).slice();
+  for (const { placeholderBytes, replacementBytes } of patches) {
+    let matches = 0;
+    for (let i = 0; i <= zipped.length - placeholderBytes.length; i++) {
+      let ok = true;
+      for (let j = 0; j < placeholderBytes.length; j++) {
+        if (zipped[i + j] !== placeholderBytes[j]) {
+          ok = false;
+          break;
+        }
+      }
+      if (ok) {
+        zipped.set(replacementBytes, i);
+        matches += 1;
+        i += placeholderBytes.length - 1;
+      }
+    }
+    assert.ok(matches >= 2, 'Expected both LFH and CDH placeholder occurrences to be patched');
+  }
+  return zipped;
+}
+
+function concatBytes(...chunks) {
+  const total = chunks.reduce((sum, c) => sum + c.length, 0);
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const c of chunks) {
+    out.set(c, offset);
+    offset += c.length;
+  }
+  return out;
+}
+
+test('live2dPackParser v1.3.2 Case 1 (A.雪芽2.0.zip): legacy GBK ZIP names, parent folder, multi-dot files, BOM, and 10x4096 referenced textures', async () => {
+  // Verify exact GBK byte sequences for 雪芽, 脸红, 生气
+  const gbkXueYa = new Uint8Array([0xd1, 0xa9, 0xd1, 0xbf]);
+  const gbkLianHong = new Uint8Array([0xc1, 0xb3, 0xba, 0xec]);
+  const gbkShengQi = new Uint8Array([0xc9, 0xfa, 0xc6, 0xf8]);
+  const gbkDecoder = new TextDecoder('gb18030', { fatal: true });
+  assert.equal(gbkDecoder.decode(gbkXueYa), '雪芽');
+  assert.equal(gbkDecoder.decode(gbkLianHong), '脸红');
+  assert.equal(gbkDecoder.decode(gbkShengQi), '生气');
+
+  const gbkPrefix = concatBytes(utf8Bytes('A.'), gbkXueYa, utf8Bytes('2.0'));
+  const gbkPath = (...parts) => concatBytes(gbkPrefix, utf8Bytes('/'), ...parts);
+
+  // Path traversal normalization guard
+  assert.equal(
+    normalizeLive2dArchivePath('../A.雪芽2.0/./A.雪芽2.0.model3.json'),
+    'A.雪芽2.0/A.雪芽2.0.model3.json'
+  );
+
+  const textureRefs = Array.from({ length: 10 }, (_, idx) =>
+    `A.雪芽2.0.4096/texture_${String(idx).padStart(2, '0')}.png`
+  );
+  const model3 = {
+    Version: 3,
+    FileReferences: {
+      Moc: 'A.雪芽2.0.moc3',
+      Textures: textureRefs,
+      Physics: 'A.雪芽2.0.physics3.json',
+      DisplayInfo: 'A.雪芽2.0.cdi3.json',
+    },
+  };
+
+  const vtube = {
+    Name: '雪芽2.0',
+    FileReferences: { Icon: 'icon.png', Model: 'A.雪芽2.0.model3.json' },
+    Hotkeys: [
+      { HotkeyID: 'hk-blush', Name: '脸红', Action: 'ToggleExpression', File: '脸红.exp3.json' },
+      { HotkeyID: 'hk-angry', Name: '生气', Action: 'ToggleExpression', File: '生气.exp3.json' },
+      { HotkeyID: 'hk-soya', Name: 'Soya Motion', Action: 'TriggerAnimation', File: 'soya.motion3.json' },
+    ],
+  };
+
+  const entries = [
+    {
+      // Include UTF-8 BOM in .model3.json to verify BOM stripping
+      rawNameBytes: gbkPath(gbkPrefix, utf8Bytes('.model3.json')),
+      data: utf8Bytes('\uFEFF' + JSON.stringify(model3)),
+    },
+    {
+      rawNameBytes: gbkPath(gbkPrefix, utf8Bytes('.moc3')),
+      data: new Uint8Array([0x4d, 0x4f, 0x43, 0x33, 0x05, 0x00, 0x01, 0x02]),
+    },
+    {
+      rawNameBytes: gbkPath(gbkPrefix, utf8Bytes('.physics3.json')),
+      data: utf8Bytes('{"Version":3,"Meta":{"EffectiveForces":{"Gravity":{"X":0,"Y":-1}}},"PhysicsSettings":[]}'),
+    },
+    {
+      rawNameBytes: gbkPath(gbkPrefix, utf8Bytes('.cdi3.json')),
+      data: utf8Bytes(JSON.stringify({ Version: 3, Parameters: [{ Id: 'Param101', Name: '发饰开关' }] })),
+    },
+    {
+      rawNameBytes: gbkPath(gbkPrefix, utf8Bytes('.vtube.json')),
+      data: utf8Bytes('\uFEFF' + JSON.stringify(vtube)),
+    },
+    {
+      rawNameBytes: gbkPath(gbkPrefix, utf8Bytes('.xyplugin.json')),
+      data: utf8Bytes('{"plugin":"xy","enabled":true}'),
+    },
+    {
+      rawNameBytes: gbkPath(utf8Bytes('items_pinned_to_model.json')),
+      data: utf8Bytes('[{"item":"pin-a"}]'),
+    },
+    {
+      rawNameBytes: gbkPath(utf8Bytes('icon.png')),
+      data: makeFakePngWithDimensions(256, 256, 40),
+    },
+    {
+      rawNameBytes: gbkPath(utf8Bytes('soya.motion3.json')),
+      data: utf8Bytes('{"Version":3,"Meta":{"Duration":1.5},"Curves":[]}'),
+    },
+    {
+      rawNameBytes: gbkPath(gbkLianHong, utf8Bytes('.exp3.json')),
+      data: utf8Bytes('{"Type":"Live2D Expression","Parameters":[]}'),
+    },
+    {
+      rawNameBytes: gbkPath(gbkShengQi, utf8Bytes('.exp3.json')),
+      data: utf8Bytes('{"Type":"Live2D Expression","Parameters":[]}'),
+    },
+  ];
+
+  for (let i = 0; i < 10; i++) {
+    entries.push({
+      rawNameBytes: gbkPath(
+        gbkPrefix,
+        utf8Bytes(`.4096/texture_${String(i).padStart(2, '0')}.png`)
+      ),
+      data: makeFakePngWithDimensions(4096, 4096, 64),
+    });
+  }
+
+  const gbkZip = buildLegacyRawNameZip(entries);
+
+  // Single unified ZIP index detects GB18030 / GBK encoding and recovers all multi-dot & Chinese names
+  const zipIndex = extractNormalizedLive2dZipIndex(gbkZip);
+  assert.equal(zipIndex.detectedEncoding, 'gb18030');
+  assert.ok(zipIndex.files.has('A.雪芽2.0/A.雪芽2.0.model3.json'));
+  assert.ok(zipIndex.files.has('A.雪芽2.0/脸红.exp3.json'));
+  assert.ok(zipIndex.files.has('A.雪芽2.0/生气.exp3.json'));
+
+  const parsed = parseLive2dFromZipIndex(zipIndex);
+  assert.equal(parsed.metadata.modelJsonPath, 'A.雪芽2.0/A.雪芽2.0.model3.json');
+  assert.equal(parsed.metadata.moc3Path, 'A.雪芽2.0/A.雪芽2.0.moc3');
+  assert.equal(parsed.metadata.physicsPath, 'A.雪芽2.0/A.雪芽2.0.physics3.json');
+  assert.equal(parsed.metadata.cdi3Path, 'A.雪芽2.0/A.雪芽2.0.cdi3.json');
+  assert.equal(parsed.metadata.vtubeJsonPath, 'A.雪芽2.0/A.雪芽2.0.vtube.json');
+  assert.equal(parsed.metadata.itemsPinnedPath, 'A.雪芽2.0/items_pinned_to_model.json');
+  assert.equal(parsed.metadata.texturePaths.length, 10);
+  assert.equal(parsed.metadata.expressions.length, 2);
+  assert.ok(parsed.metadata.expressions.some((e) => e.name === '脸红'));
+  assert.ok(parsed.metadata.expressions.some((e) => e.name === '生气'));
+  assert.ok(Object.values(parsed.metadata.motionGroups).flat().includes('A.雪芽2.0/soya.motion3.json'));
+  assert.equal(parsed.thumbnailCandidate?.path, 'A.雪芽2.0/icon.png');
+
+  // Texture inspection scoped to model3 references counts exact 10x4096 textures and excludes icon.png
+  const simulatedTotalBytes = Math.round(44.35 * 1024 * 1024);
+  const texReport = inspectLive2dZipTextureReport(zipIndex, {
+    maxDimension: 2048,
+    totalZipBytes: simulatedTotalBytes,
+    referencedTexturePaths: parsed.metadata.texturePaths,
+  });
+  assert.equal(texReport.needsOptimization, true);
+  assert.deepEqual(texReport.reasons, ['high-res', 'oversize']);
+  assert.equal(texReport.textureCount, 10);
+  assert.equal(texReport.oversizedTextures.length, 10);
+  assert.equal(texReport.excludedImageCount, 1);
+  assert.equal(texReport.maxDetectedDimension, 4096);
+
+  // Optimize referenced textures only -> repackages cleanly with UTF-8 paths and updates model3.json
+  const optRes = await optimizeLive2dZipTextures(zipIndex, {
+    maxDimension: 2048,
+    format: 'image/webp',
+    referencedTexturePaths: parsed.metadata.texturePaths,
+    modelJsonPath: parsed.metadata.modelJsonPath,
+    resizeImageFn: async (input) => {
+      assert.equal(input.targetWidth, 2048);
+      assert.equal(input.targetHeight, 2048);
+      return {
+        bytes: makeFakePngWithDimensions(2048, 2048, 12),
+        mimeType: 'image/webp',
+        width: 2048,
+        height: 2048,
+      };
+    },
+  });
+  assert.equal(optRes.resizedCount, 10);
+  const reparsed = parseLive2dZipBytes(optRes.zipBytes);
+  assert.equal(reparsed.metadata.texturePaths.length, 10);
+  assert.ok(reparsed.metadata.texturePaths.every((p) => p.endsWith('.webp')));
+  assert.equal(reparsed.thumbnailCandidate?.path, 'A.雪芽2.0/icon.png');
+});
+
+test('live2dPackParser v1.3.2 Case 2 (dua.zip): 2-level nested folder, 8K referenced textures, unreferenced preview PNG, and 43 naturally sorted expressions', async () => {
+  const letters = 'ABCDEFGHIJKLMNOPQRS'.split(''); // 19
+  const fKeys = Array.from({ length: 12 }, (_, i) => `F${i + 1}`); // 12
+  const nKeys = Array.from({ length: 10 }, (_, i) => `N${i}`); // 10
+  const allExpNames = [...letters, ...fKeys, ...nKeys, 'LT', 'RT']; // 43 expressions
+
+  const duaModel3 = {
+    Version: 3,
+    FileReferences: {
+      Moc: 'Dua.moc3',
+      Textures: ['Dua.8192/texture_00.png', 'Dua.8192/texture_01.png'],
+      Physics: 'Dua.physics3.json',
+      DisplayInfo: 'Dua.cdi3.json',
+    },
+  };
+
+  const previewPng = makeFakePngWithDimensions(1024, 1536, 300);
+  const zipFiles = {
+    'dua/dua/Dua.model3.json': utf8Bytes(JSON.stringify(duaModel3)),
+    'dua/dua/Dua.moc3': new Uint8Array([0x4d, 0x4f, 0x43, 0x33, 1, 2, 3, 4]),
+    'dua/dua/Dua.physics3.json': utf8Bytes('{"Version":3,"Meta":{"EffectiveForces":{"Gravity":{"X":0,"Y":-1}}},"PhysicsSettings":[]}'),
+    'dua/dua/Dua.cdi3.json': utf8Bytes(JSON.stringify({ Version: 3, Parameters: [{ Id: 'Param222', Name: 'Wing Toggle' }] })),
+    'dua/dua/Dua.vtube.json': utf8Bytes(JSON.stringify({ Name: 'Dua', Hotkeys: [] })),
+    'dua/dua/items_pinned_to_model.json': utf8Bytes('[]'),
+    'dua/dua/lei.motion3.json': utf8Bytes('{"Version":3,"Meta":{"Duration":1.2},"Curves":[]}'),
+    'dua/dua/sleep.motion3.json': utf8Bytes('{"Version":3,"Meta":{"Duration":2.0},"Curves":[]}'),
+    'dua/dua/QQ20260120-215646.png': previewPng,
+    'dua/dua/Dua.8192/texture_00.png': makeFakePngWithDimensions(8192, 8192, 80),
+    'dua/dua/Dua.8192/texture_01.png': makeFakePngWithDimensions(8192, 8192, 80),
+  };
+
+  // Deliberately insert in reverse order to test natural sorting
+  for (const name of [...allExpNames].reverse()) {
+    zipFiles[`dua/dua/${name}.exp3.json`] = utf8Bytes('{"Type":"Live2D Expression","Parameters":[]}');
+  }
+
+  const duaZip = zipSync(zipFiles);
+  const candidates = listLive2dModelCandidates(duaZip);
+  assert.equal(candidates.length, 1);
+  assert.equal(candidates[0].modelJsonPath, 'dua/dua/Dua.model3.json');
+  assert.equal(candidates[0].depth, 2);
+
+  const parsed = parseLive2dZipBytes(duaZip);
+  assert.equal(parsed.metadata.modelJsonPath, 'dua/dua/Dua.model3.json');
+  assert.equal(parsed.metadata.moc3Path, 'dua/dua/Dua.moc3');
+  assert.equal(parsed.metadata.itemsPinnedPath, 'dua/dua/items_pinned_to_model.json');
+  assert.deepEqual(parsed.metadata.texturePaths, [
+    'dua/dua/Dua.8192/texture_00.png',
+    'dua/dua/Dua.8192/texture_01.png',
+  ]);
+  const allMotions = Object.values(parsed.metadata.motionGroups).flat();
+  assert.ok(allMotions.includes('dua/dua/lei.motion3.json'));
+  assert.ok(allMotions.includes('dua/dua/sleep.motion3.json'));
+
+  // Smart thumbnail must pick unreferenced preview PNG, NOT 8K texture atlas
+  assert.equal(parsed.thumbnailCandidate?.path, 'dua/dua/QQ20260120-215646.png');
+
+  // Natural sorting check: F1, F2, ..., F9, F10, F11, F12 (not F1, F10, F11, F12, F2)
+  assert.equal(parsed.metadata.expressions.length, 43);
+  const fNames = parsed.metadata.expressions.map((e) => e.name).filter((n) => /^F\d+$/.test(n));
+  assert.deepEqual(fNames, fKeys);
+  const nNames = parsed.metadata.expressions.map((e) => e.name).filter((n) => /^N\d+$/.test(n));
+  assert.deepEqual(nNames, nKeys);
+
+  // Quick actions must preserve all 43+ expressions without 16/24 truncation
+  const quickActionLabels = (parsed.metadata.quickActions ?? []).map((a) => a.label);
+  assert.ok(quickActionLabels.length >= 43);
+  assert.ok(quickActionLabels.includes('F12'));
+  assert.ok(quickActionLabels.includes('N9'));
+  assert.ok(quickActionLabels.includes('RT'));
+
+  // 8K texture report excludes unreferenced preview QQ20260120-215646.png
+  const texReport = inspectLive2dZipTextureReport(duaZip, {
+    maxDimension: 2048,
+    referencedTexturePaths: parsed.metadata.texturePaths,
+  });
+  assert.equal(texReport.maxDetectedDimension, 8192);
+  assert.equal(texReport.textureCount, 2);
+  assert.equal(texReport.oversizedTextures.length, 2);
+  assert.equal(texReport.excludedImageCount, 1);
+
+  // Optimize only the 2 referenced 8K textures, verify progress callbacks & untouched preview PNG
+  const progressLog = [];
+  const optRes = await optimizeLive2dZipTextures(duaZip, {
+    maxDimension: 2048,
+    format: 'image/webp',
+    referencedTexturePaths: parsed.metadata.texturePaths,
+    modelJsonPath: parsed.metadata.modelJsonPath,
+    onProgress: (done, total, p) => progressLog.push({ done, total, p }),
+    resizeImageFn: async (input) => {
+      assert.ok(!input.path.includes('QQ20260120-215646.png'), 'Unreferenced preview PNG must not be resized');
+      assert.equal(input.width, 8192);
+      assert.equal(input.targetWidth, 2048);
+      return {
+        bytes: makeFakePngWithDimensions(2048, 2048, 16),
+        mimeType: 'image/webp',
+        width: 2048,
+        height: 2048,
+      };
+    },
+  });
+  assert.equal(optRes.resizedCount, 2);
+  assert.equal(progressLog.length, 2);
+  assert.equal(progressLog[0].done, 1);
+  assert.equal(progressLog[1].done, 2);
+
+  const reparsed = parseLive2dZipBytes(optRes.zipBytes);
+  assert.deepEqual(reparsed.metadata.texturePaths, [
+    'dua/dua/Dua.8192/texture_00.webp',
+    'dua/dua/Dua.8192/texture_01.webp',
+  ]);
+  assert.deepEqual(reparsed.files.get('dua/dua/QQ20260120-215646.png'), previewPng);
+
+  // Error-state guard: archive with 4096px PNG but missing/broken .model3.json fails validation first
+  const noModelWith4k = zipSync({
+    'broken/big.png': makeFakePngWithDimensions(4096, 4096, 32),
+  });
+  assert.throws(
+    () => parseLive2dZipBytes(noModelWith4k),
+    (err) => err instanceof Live2dPackValidationError && err.code === 'MISSING_MODEL3'
+  );
+  const brokenJsonWith4k = zipSync({
+    'broken/broken.model3.json': utf8Bytes('{not valid json'),
+    'broken/big.png': makeFakePngWithDimensions(4096, 4096, 32),
+  });
+  assert.throws(
+    () => parseLive2dZipBytes(brokenJsonWith4k),
+    (err) => err instanceof Live2dPackValidationError && err.code === 'INVALID_MODEL3_JSON'
+  );
 });

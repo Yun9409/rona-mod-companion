@@ -38,6 +38,12 @@ export class Live2dPackValidationError extends Error {
   }
 }
 
+export interface Live2dNormalizedZipIndex {
+  files: Map<string, Uint8Array>;
+  rawPathByNormalized: Map<string, string>;
+  detectedEncoding: 'utf-8' | 'gb18030' | 'euc-kr' | 'shift-jis' | 'raw';
+}
+
 export interface Live2dModelCandidate {
   modelJsonPath: string;
   displayName: string;
@@ -83,62 +89,148 @@ interface RawModel3Json {
   }>;
 }
 
-/**
- * Recovers raw UTF-8 byte strings that older ZIP packers emitted without UTF-8 flag bit 11
- * (which unzipSync decodes as Latin-1 bytes 0x80..0xFF), while preserving valid Unicode paths.
- */
-function recoverUtf8ZipName(rawPath: string): string {
-  if (!rawPath) return '';
+type LegacyZipEncoding = 'utf-8' | 'gb18030' | 'euc-kr' | 'shift-jis';
+const LEGACY_CJK_ENCODINGS: ReadonlyArray<LegacyZipEncoding> = [
+  'utf-8',
+  'gb18030',
+  'euc-kr',
+  'shift-jis',
+];
+
+export function stripUtf8Bom(text: string): string {
+  return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+}
+
+export function compareNaturalStrings(a: string, b: string): number {
+  return a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
+}
+
+function isRawLatin1HighByteString(rawPath: string): boolean {
   let hasHighLatin1 = false;
-  let allLatin1 = true;
   for (let i = 0; i < rawPath.length; i++) {
     const code = rawPath.charCodeAt(i);
-    if (code > 0xff) {
-      allLatin1 = false;
-      break;
-    }
-    if (code >= 0x80) {
-      hasHighLatin1 = true;
-    }
+    if (code > 0xff) return false;
+    if (code >= 0x80) hasHighLatin1 = true;
   }
-  if (allLatin1 && hasHighLatin1) {
-    try {
-      const bytes = new Uint8Array(rawPath.length);
-      for (let i = 0; i < rawPath.length; i++) {
-        bytes[i] = rawPath.charCodeAt(i);
-      }
-      return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-    } catch {
-      return rawPath;
-    }
-  }
-  return rawPath;
+  return hasHighLatin1;
 }
 
-export function normalizeLive2dArchivePath(rawPath: string): string {
-  return recoverUtf8ZipName(rawPath)
+function latin1StringToBytes(raw: string): Uint8Array {
+  const bytes = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) {
+    bytes[i] = raw.charCodeAt(i) & 0xff;
+  }
+  return bytes;
+}
+
+function tryDecodeBytes(bytes: Uint8Array, encoding: LegacyZipEncoding): string | null {
+  try {
+    return new TextDecoder(encoding, { fatal: true }).decode(bytes);
+  } catch {
+    return null;
+  }
+}
+
+function scoreDecodedZipName(decoded: string): number {
+  let score = 0;
+  for (let i = 0; i < decoded.length; i++) {
+    const code = decoded.charCodeAt(i);
+    if (code === 0xfffd || code < 0x20 || (code >= 0x7f && code <= 0x9f)) {
+      return -10000;
+    }
+    if (code >= 0x4e00 && code <= 0x9fff) {
+      // Common CJK Unified Ideographs
+      score += 4;
+    } else if (code >= 0xac00 && code <= 0xd7a3) {
+      // Hangul Syllables
+      score += 4;
+    } else if (code >= 0x3040 && code <= 0x30ff) {
+      // Hiragana / Katakana
+      score += 4;
+    } else if (code >= 0x20 && code <= 0x7e) {
+      score += 1;
+    } else if (code >= 0xff61 && code <= 0xff9f) {
+      // Halfwidth katakana (very frequent mojibake artifact when decoding GBK/CP949 as Shift-JIS)
+      score -= 8;
+    } else if (code >= 0x2500 && code <= 0x259f) {
+      // Box drawing mojibake artifact
+      score -= 6;
+    } else {
+      score -= 1;
+    }
+  }
+  return score;
+}
+
+/**
+ * Recovers raw UTF-8 / GB18030(GBK) / EUC-KR / Shift-JIS byte strings emitted by ZIP tools
+ * that omit the UTF-8 EFS flag bit 11, while leaving already-decoded Unicode strings untouched.
+ */
+export function decodeZipEntryName(
+  rawPath: string,
+  preferredEncoding?: LegacyZipEncoding
+): string {
+  if (!rawPath || !isRawLatin1HighByteString(rawPath)) {
+    return rawPath;
+  }
+  const bytes = latin1StringToBytes(rawPath);
+
+  if (preferredEncoding) {
+    const preferred = tryDecodeBytes(bytes, preferredEncoding);
+    if (preferred !== null) return preferred;
+  }
+
+  // Always try valid UTF-8 first
+  const utf8 = tryDecodeBytes(bytes, 'utf-8');
+  if (utf8 !== null) return utf8;
+
+  // Score legacy CJK code pages (gb18030 covers GBK/CP936)
+  let best = rawPath;
+  let bestScore = -Infinity;
+  for (const enc of ['gb18030', 'euc-kr', 'shift-jis'] as const) {
+    const decoded = tryDecodeBytes(bytes, enc);
+    if (decoded === null) continue;
+    const score = scoreDecodedZipName(decoded);
+    if (score > bestScore) {
+      bestScore = score;
+      best = decoded;
+    }
+  }
+  return best;
+}
+
+export function normalizeLive2dArchivePath(
+  rawPath: string,
+  preferredEncoding?: LegacyZipEncoding
+): string {
+  const cleaned = decodeZipEntryName(rawPath, preferredEncoding)
     .normalize('NFC')
     .replace(/\\/g, '/')
-    .replace(/^\.\/+/, '')
-    .replace(/^\/+/, '')
     .replace(/\/+/g, '/')
     .trim();
-}
 
-function resolveRelativePath(baseDir: string, relPath: string): string {
-  const cleanRel = relPath.normalize('NFC');
-  const combined = baseDir ? `${baseDir}/${cleanRel}` : cleanRel;
-  const parts = normalizeLive2dArchivePath(combined).split('/');
+  if (!cleaned) return '';
+  const trailingSlash = cleaned.endsWith('/');
+  const parts = cleaned.split('/');
   const resolved: string[] = [];
   for (const part of parts) {
     if (!part || part === '.') continue;
     if (part === '..') {
-      resolved.pop();
-    } else {
-      resolved.push(part);
+      if (resolved.length > 0) {
+        resolved.pop();
+      }
+      continue;
     }
+    resolved.push(part);
   }
-  return resolved.join('/');
+  const joined = resolved.join('/');
+  return trailingSlash && joined ? `${joined}/` : joined;
+}
+
+function resolveRelativePath(baseDir: string, relPath: string): string {
+  const cleanRel = relPath.normalize('NFC').replace(/\\/g, '/').trim();
+  const combined = baseDir ? `${baseDir}/${cleanRel}` : cleanRel;
+  return normalizeLive2dArchivePath(combined);
 }
 
 function findFileInMap(files: Map<string, Uint8Array>, targetPath: string): string | null {
@@ -165,6 +257,48 @@ function findFileInMap(files: Map<string, Uint8Array>, targetPath: string): stri
   return null;
 }
 
+function findFileInModelScope(
+  files: Map<string, Uint8Array>,
+  baseDir: string,
+  relPath: string
+): string | null {
+  const direct = findFileInMap(files, resolveRelativePath(baseDir, relPath));
+  if (direct) return direct;
+
+  // Fallback 1: check relative path directly from archive root
+  const fromRoot = findFileInMap(files, normalizeLive2dArchivePath(relPath));
+  if (fromRoot) return fromRoot;
+
+  // Fallback 2: case-insensitive suffix match inside model baseDir
+  const normalizedRel = normalizeLive2dArchivePath(relPath).toLowerCase();
+  if (!normalizedRel) return null;
+  const folderPrefix = baseDir ? `${baseDir.toLowerCase()}/` : '';
+  const relSegments = normalizedRel.split('/');
+  const relBaseName = relSegments[relSegments.length - 1];
+
+  const scopedKeys = Array.from(files.keys()).filter(
+    (k) => !folderPrefix || k.toLowerCase().startsWith(folderPrefix)
+  );
+
+  const suffixMatch = scopedKeys.find(
+    (k) => k.toLowerCase() === normalizedRel || k.toLowerCase().endsWith(`/${normalizedRel}`)
+  );
+  if (suffixMatch) return suffixMatch;
+
+  // Fallback 3: unique basename match within model baseDir
+  if (relBaseName) {
+    const baseMatches = scopedKeys.filter((k) => {
+      const name = k.split('/').pop()?.toLowerCase();
+      return name === relBaseName;
+    });
+    if (baseMatches.length === 1) {
+      return baseMatches[0];
+    }
+  }
+
+  return null;
+}
+
 function guessMimeTypeFromPath(filePath: string): string {
   const lower = filePath.toLowerCase();
   if (lower.endsWith('.png')) return 'image/png';
@@ -188,12 +322,12 @@ export function classifyLive2dHitAreaRegion(id: string, name: string): AvatarHit
 }
 
 const MOOD_MATCH_RULES: ReadonlyArray<{ moodKey: string; patterns: RegExp[] }> = [
-  { moodKey: 'neutral', patterns: [/neutral/i, /normal/i, /default/i, /idle/i, /기본/, /평온/, /通常/] },
-  { moodKey: 'happy', patterns: [/happy/i, /smile/i, /joy/i, /laugh/i, /fun/i, /기쁨/, /웃/, /행복/, /笑顔/] },
-  { moodKey: 'shy', patterns: [/shy/i, /blush/i, /embarrass/i, /bashful/i, /수줍/, /부끄/, /홍조/, /照れ/, /赤面/] },
-  { moodKey: 'surprised', patterns: [/surpris/i, /shock/i, /astonish/i, /wow/i, /놀람/, /깜짝/, /驚/] },
-  { moodKey: 'sad', patterns: [/sad/i, /cry/i, /tear/i, /depress/i, /sorry/i, /슬픔/, /울/, /悲/, /涙/] },
-  { moodKey: 'angry', patterns: [/angry/i, /mad/i, /furious/i, /pout/i, /annoy/i, /화남/, /분노/, /짜증/, /怒/] },
+  { moodKey: 'neutral', patterns: [/neutral/i, /normal/i, /default/i, /idle/i, /기본/, /평온/, /通常/, /默认/, /普通/] },
+  { moodKey: 'happy', patterns: [/happy/i, /smile/i, /joy/i, /laugh/i, /fun/i, /기쁨/, /웃/, /행복/, /笑顔/, /开心/, /笑/, /高兴/] },
+  { moodKey: 'shy', patterns: [/shy/i, /blush/i, /embarrass/i, /bashful/i, /수줍/, /부끄/, /홍조/, /照れ/, /赤面/, /脸红/, /害羞/] },
+  { moodKey: 'surprised', patterns: [/surpris/i, /shock/i, /astonish/i, /wow/i, /놀람/, /깜짝/, /驚/, /惊讶/, /吃惊/] },
+  { moodKey: 'sad', patterns: [/sad/i, /cry/i, /tear/i, /depress/i, /sorry/i, /슬픔/, /울/, /悲/, /涙/, /哭/, /伤心/, /难过/, /委屈/] },
+  { moodKey: 'angry', patterns: [/angry/i, /mad/i, /furious/i, /pout/i, /annoy/i, /화남/, /분노/, /짜증/, /怒/, /生气/, /愤怒/] },
 ];
 
 export function buildSuggestedLive2dMoodBindings(
@@ -231,7 +365,86 @@ export function buildSuggestedLive2dMoodBindings(
   return bindings;
 }
 
-function extractNormalizedZipFiles(zipBytes: Uint8Array): Map<string, Uint8Array> {
+function collectModelReferenceHints(unzipped: Record<string, Uint8Array>): string[] {
+  const hints: string[] = [];
+  const decoder = new TextDecoder('utf-8');
+  for (const [rawKey, bytes] of Object.entries(unzipped)) {
+    if (!rawKey.toLowerCase().endsWith('.model3.json')) continue;
+    try {
+      const parsed = JSON.parse(stripUtf8Bom(decoder.decode(bytes))) as RawModel3Json;
+      const refs = parsed?.FileReferences;
+      if (!refs) continue;
+      if (typeof refs.Moc === 'string' && refs.Moc.trim()) hints.push(refs.Moc.trim());
+      if (typeof refs.Physics === 'string' && refs.Physics.trim()) hints.push(refs.Physics.trim());
+      if (typeof refs.DisplayInfo === 'string' && refs.DisplayInfo.trim()) hints.push(refs.DisplayInfo.trim());
+      if (Array.isArray(refs.Textures)) {
+        for (const t of refs.Textures) {
+          if (typeof t === 'string' && t.trim()) hints.push(t.trim());
+        }
+      }
+      if (Array.isArray(refs.Expressions)) {
+        for (const e of refs.Expressions) {
+          if (typeof e?.File === 'string' && e.File.trim()) hints.push(e.File.trim());
+        }
+      }
+    } catch {
+      // Ignore unparseable hint file
+    }
+  }
+  return hints.map((h) => h.normalize('NFC').replace(/\\/g, '/').toLowerCase());
+}
+
+function detectArchiveEncoding(
+  unzipped: Record<string, Uint8Array>
+): Live2dNormalizedZipIndex['detectedEncoding'] {
+  const highByteKeys = Object.keys(unzipped).filter(isRawLatin1HighByteString);
+  if (highByteKeys.length === 0) return 'utf-8';
+
+  const byteSamples = highByteKeys.map(latin1StringToBytes);
+  // If every single high-byte key is valid UTF-8, prefer UTF-8 immediately
+  if (byteSamples.every((b) => tryDecodeBytes(b, 'utf-8') !== null)) {
+    return 'utf-8';
+  }
+
+  const refHints = collectModelReferenceHints(unzipped);
+  let bestEncoding: Live2dNormalizedZipIndex['detectedEncoding'] = 'raw';
+  let bestTotalScore = -Infinity;
+
+  for (const enc of LEGACY_CJK_ENCODINGS) {
+    let validCount = 0;
+    let totalScore = 0;
+    for (const bytes of byteSamples) {
+      const decoded = tryDecodeBytes(bytes, enc);
+      if (decoded === null) {
+        totalScore -= 500;
+        continue;
+      }
+      validCount += 1;
+      totalScore += scoreDecodedZipName(decoded);
+
+      if (refHints.length > 0) {
+        const lowerNorm = decoded.normalize('NFC').replace(/\\/g, '/').toLowerCase();
+        for (const hint of refHints) {
+          if (lowerNorm === hint || lowerNorm.endsWith(`/${hint}`)) {
+            totalScore += 1000;
+          }
+        }
+      }
+    }
+    if (validCount > 0 && totalScore > bestTotalScore) {
+      bestTotalScore = totalScore;
+      bestEncoding = enc;
+    }
+  }
+
+  return bestEncoding;
+}
+
+/**
+ * Single authoritative ZIP extraction & path normalization index shared across
+ * Live2D parsing, multi-model discovery, and texture optimization.
+ */
+export function extractNormalizedLive2dZipIndex(zipBytes: Uint8Array): Live2dNormalizedZipIndex {
   if (!zipBytes || zipBytes.byteLength === 0) {
     throw new Live2dPackValidationError('INVALID_ZIP', 'ZIP 파일 데이터가 비어 있습니다.');
   }
@@ -246,9 +459,13 @@ function extractNormalizedZipFiles(zipBytes: Uint8Array): Map<string, Uint8Array
     );
   }
 
+  const detectedEncoding = detectArchiveEncoding(unzipped);
+  const preferredEnc = detectedEncoding === 'raw' ? undefined : detectedEncoding;
+
   const files = new Map<string, Uint8Array>();
+  const rawPathByNormalized = new Map<string, string>();
   for (const [rawKey, content] of Object.entries(unzipped)) {
-    const normalized = normalizeLive2dArchivePath(rawKey);
+    const normalized = normalizeLive2dArchivePath(rawKey, preferredEnc);
     if (!normalized || normalized.endsWith('/')) continue;
     if (
       normalized.startsWith('__MACOSX/') ||
@@ -261,8 +478,14 @@ function extractNormalizedZipFiles(zipBytes: Uint8Array): Map<string, Uint8Array
       continue;
     }
     files.set(normalized, content);
+    rawPathByNormalized.set(normalized, rawKey);
   }
-  return files;
+
+  return {
+    files,
+    rawPathByNormalized,
+    detectedEncoding,
+  };
 }
 
 function getDirOf(filePath: string): string {
@@ -279,17 +502,27 @@ function findCompanionSidecar(
   files: Map<string, Uint8Array>,
   baseDir: string,
   modelStem: string,
-  suffixLower: string
+  suffixLower: string,
+  exactBasenames?: string[]
 ): string | undefined {
-  const matches = Array.from(files.keys()).filter((p) => p.toLowerCase().endsWith(suffixLower));
+  const lowerExact = new Set((exactBasenames ?? []).map((n) => n.toLowerCase()));
+  const matches = Array.from(files.keys()).filter((p) => {
+    const lower = p.toLowerCase();
+    if (lower.endsWith(suffixLower)) return true;
+    if (lowerExact.size > 0) {
+      const base = lower.split('/').pop() || '';
+      if (lowerExact.has(base)) return true;
+    }
+    return false;
+  });
   if (matches.length === 0) return undefined;
 
   // Prefer same directory + matching stem
   const sameDir = matches.filter((p) => getDirOf(p).toLowerCase() === baseDir.toLowerCase());
   if (sameDir.length > 0) {
-    const stemMatch = sameDir.find((p) =>
-      getBaseStem(p, new RegExp(`${suffixLower.replace(/\./g, '\\.')}$`, 'i')).toLowerCase() ===
-      modelStem.toLowerCase()
+    const suffixRe = new RegExp(`${suffixLower.replace(/\./g, '\\.')}$`, 'i');
+    const stemMatch = sameDir.find(
+      (p) => getBaseStem(p, suffixRe).toLowerCase() === modelStem.toLowerCase()
     );
     return stemMatch ?? sameDir[0];
   }
@@ -298,19 +531,19 @@ function findCompanionSidecar(
   if (baseDir) {
     const underBase = matches.filter((p) => p.toLowerCase().startsWith(`${baseDir.toLowerCase()}/`));
     if (underBase.length > 0) {
-      return underBase.sort((a, b) => a.split('/').length - b.split('/').length)[0];
+      return underBase.sort((a, b) => a.split('/').length - b.split('/').length || compareNaturalStrings(a, b))[0];
     }
   }
 
   // Fallback to archive-wide shallowest match if only one model or shared config
-  return matches.sort((a, b) => a.split('/').length - b.split('/').length || a.localeCompare(b))[0];
+  return matches.sort((a, b) => a.split('/').length - b.split('/').length || compareNaturalStrings(a, b))[0];
 }
 
 function buildModelCandidatesFromFiles(files: Map<string, Uint8Array>): Live2dModelCandidate[] {
   const decoder = new TextDecoder('utf-8');
   const modelPaths = Array.from(files.keys())
     .filter((p) => p.toLowerCase().endsWith('.model3.json'))
-    .sort((a, b) => a.split('/').length - b.split('/').length || a.localeCompare(b));
+    .sort((a, b) => a.split('/').length - b.split('/').length || compareNaturalStrings(a, b));
 
   return modelPaths.map((modelJsonPath) => {
     const folderPath = getDirOf(modelJsonPath);
@@ -320,7 +553,7 @@ function buildModelCandidatesFromFiles(files: Map<string, Uint8Array>): Live2dMo
     let displayName = stem;
 
     try {
-      const parsed = JSON.parse(decoder.decode(files.get(modelJsonPath)!)) as RawModel3Json;
+      const parsed = JSON.parse(stripUtf8Bom(decoder.decode(files.get(modelJsonPath)!))) as RawModel3Json;
       textureCount = Array.isArray(parsed.FileReferences?.Textures)
         ? parsed.FileReferences!.Textures.length
         : 0;
@@ -331,10 +564,21 @@ function buildModelCandidatesFromFiles(files: Map<string, Uint8Array>): Live2dMo
       // Keep defaults for preview listing
     }
 
+    // Count standalone .exp3.json inside model folder if model3.json left Expressions empty
+    if (expressionCount === 0) {
+      const prefix = folderPath ? `${folderPath.toLowerCase()}/` : '';
+      let standaloneCount = 0;
+      for (const k of files.keys()) {
+        if (!k.toLowerCase().endsWith('.exp3.json')) continue;
+        if (!prefix || k.toLowerCase().startsWith(prefix)) standaloneCount += 1;
+      }
+      expressionCount = standaloneCount;
+    }
+
     const vtubePath = findCompanionSidecar(files, folderPath, stem, '.vtube.json');
     if (vtubePath) {
       try {
-        const vtubeRaw = JSON.parse(decoder.decode(files.get(vtubePath)!)) as { Name?: string };
+        const vtubeRaw = JSON.parse(stripUtf8Bom(decoder.decode(files.get(vtubePath)!))) as { Name?: string };
         if (typeof vtubeRaw.Name === 'string' && vtubeRaw.Name.trim()) {
           displayName = vtubeRaw.Name.trim();
         }
@@ -358,16 +602,22 @@ function buildModelCandidatesFromFiles(files: Map<string, Uint8Array>): Live2dMo
   });
 }
 
-export function listLive2dModelCandidates(zipBytes: Uint8Array): Live2dModelCandidate[] {
-  const files = extractNormalizedZipFiles(zipBytes);
-  return buildModelCandidatesFromFiles(files);
+export function listLive2dModelCandidatesFromIndex(
+  index: Live2dNormalizedZipIndex
+): Live2dModelCandidate[] {
+  return buildModelCandidatesFromFiles(index.files);
 }
 
-export function parseLive2dZipBytes(
-  zipBytes: Uint8Array,
+export function listLive2dModelCandidates(zipBytes: Uint8Array): Live2dModelCandidate[] {
+  const index = extractNormalizedLive2dZipIndex(zipBytes);
+  return buildModelCandidatesFromFiles(index.files);
+}
+
+export function parseLive2dFromZipIndex(
+  index: Live2dNormalizedZipIndex,
   opts?: { strictReferencedFiles?: boolean; modelJsonPath?: string }
 ): Live2dParsedArchive {
-  const files = extractNormalizedZipFiles(zipBytes);
+  const files = index.files;
   const modelCandidates = buildModelCandidatesFromFiles(files);
 
   if (modelCandidates.length === 0) {
@@ -392,7 +642,7 @@ export function parseLive2dZipBytes(
 
   let parsedModel: RawModel3Json;
   try {
-    const rawText = decoder.decode(files.get(modelJsonPath)!);
+    const rawText = stripUtf8Bom(decoder.decode(files.get(modelJsonPath)!));
     parsedModel = JSON.parse(rawText) as RawModel3Json;
   } catch (err) {
     throw new Live2dPackValidationError(
@@ -413,11 +663,11 @@ export function parseLive2dZipBytes(
   if (!refs.Moc || typeof refs.Moc !== 'string') {
     throw new Live2dPackValidationError('MISSING_MOC3', '.model3.json에 .moc3 모델 경로가 지정되지 않았습니다.');
   }
-  const mocResolved = findFileInMap(files, resolveRelativePath(baseDir, refs.Moc));
+  const mocResolved = findFileInModelScope(files, baseDir, refs.Moc);
   if (!mocResolved || (files.get(mocResolved)?.byteLength ?? 0) === 0) {
     throw new Live2dPackValidationError(
       'MISSING_MOC3',
-      `필수 모델 파일(.moc3)이 누락되었습니다: ${refs.Moc}`
+      `필수 모델 파일이 누락되었습니다: ${refs.Moc}`
     );
   }
 
@@ -429,7 +679,7 @@ export function parseLive2dZipBytes(
   const texturePaths: string[] = [];
   for (const texRel of rawTextures) {
     if (typeof texRel !== 'string' || !texRel.trim()) continue;
-    const found = findFileInMap(files, resolveRelativePath(baseDir, texRel));
+    const found = findFileInModelScope(files, baseDir, texRel);
     if (!found || (files.get(found)?.byteLength ?? 0) === 0) {
       throw new Live2dPackValidationError(
         'MISSING_TEXTURE',
@@ -447,7 +697,7 @@ export function parseLive2dZipBytes(
   // Optional Physics
   let physicsPath: string | undefined;
   if (typeof refs.Physics === 'string' && refs.Physics.trim()) {
-    const found = findFileInMap(files, resolveRelativePath(baseDir, refs.Physics));
+    const found = findFileInModelScope(files, baseDir, refs.Physics);
     if (found) {
       physicsPath = found;
     } else {
@@ -460,7 +710,7 @@ export function parseLive2dZipBytes(
   // Optional Pose
   let posePath: string | undefined;
   if (typeof refs.Pose === 'string' && refs.Pose.trim()) {
-    const found = findFileInMap(files, resolveRelativePath(baseDir, refs.Pose));
+    const found = findFileInModelScope(files, baseDir, refs.Pose);
     if (found) {
       posePath = found;
     } else {
@@ -473,16 +723,23 @@ export function parseLive2dZipBytes(
   // Optional DisplayInfo (.cdi3.json)
   let cdi3Path: string | undefined;
   if (typeof refs.DisplayInfo === 'string' && refs.DisplayInfo.trim()) {
-    const found = findFileInMap(files, resolveRelativePath(baseDir, refs.DisplayInfo));
+    const found = findFileInModelScope(files, baseDir, refs.DisplayInfo);
     if (found) cdi3Path = found;
   }
   if (!cdi3Path) {
     cdi3Path = findCompanionSidecar(files, baseDir, modelStem, '.cdi3.json');
   }
 
-  // Optional VTube Studio sidecars (.vtube.json, .items_pinned_to_model.json)
+  // Optional VTube Studio sidecars (.vtube.json, items_pinned_to_model.json / .items_pinned_to_model.json)
+  // Extra sidecars such as *.xyplugin.json and *.userdata3.json are tolerated silently.
   const vtubeJsonPath = findCompanionSidecar(files, baseDir, modelStem, '.vtube.json');
-  const itemsPinnedPath = findCompanionSidecar(files, baseDir, modelStem, '.items_pinned_to_model.json');
+  const itemsPinnedPath = findCompanionSidecar(
+    files,
+    baseDir,
+    modelStem,
+    '.items_pinned_to_model.json',
+    ['items_pinned_to_model.json']
+  );
 
   // Parse HitAreas from .model3.json
   const hitAreas: Live2dHitAreaEntry[] = [];
@@ -524,13 +781,13 @@ export function parseLive2dZipBytes(
   if (Array.isArray(refs.Expressions)) {
     for (const item of refs.Expressions) {
       if (!item || typeof item.File !== 'string' || !item.File.trim()) continue;
-      const found = findFileInMap(files, resolveRelativePath(baseDir, item.File));
+      const found = findFileInModelScope(files, baseDir, item.File);
       const exprName = (typeof item.Name === 'string' && item.Name.trim()) || item.File.replace(/\.exp3\.json$/i, '');
       if (!found) {
         if (opts?.strictReferencedFiles) {
           throw new Live2dPackValidationError(
             'MISSING_REFERENCED_FILE',
-            `표정 파일(.exp3.json)이 누락되었습니다: ${item.File}`
+            `표정 파일이 누락되었습니다: ${item.File}`
           );
         }
         warnings.push(`표정 파일이 누락되었습니다: ${item.File}`);
@@ -554,6 +811,9 @@ export function parseLive2dZipBytes(
     expressions.push({ name: baseName, file: key });
   }
 
+  // Natural sort expressions (e.g. A..S, F1, F2, ..., F10, F11, F12, N0..N9)
+  expressions.sort((a, b) => compareNaturalStrings(a.name, b.name));
+
   // Motions (.motion3.json)
   const motionGroups: Record<string, string[]> = {};
   const seenMotionPaths = new Set<string>();
@@ -563,12 +823,12 @@ export function parseLive2dZipBytes(
       const validPaths: string[] = [];
       for (const entry of entries) {
         if (!entry || typeof entry.File !== 'string' || !entry.File.trim()) continue;
-        const found = findFileInMap(files, resolveRelativePath(baseDir, entry.File));
+        const found = findFileInModelScope(files, baseDir, entry.File);
         if (!found) {
           if (opts?.strictReferencedFiles) {
             throw new Live2dPackValidationError(
               'MISSING_REFERENCED_FILE',
-              `모션 파일(.motion3.json)이 누락되었습니다: ${entry.File}`
+              `모션 파일이 누락되었습니다: ${entry.File}`
             );
           }
           warnings.push(`모션 파일이 누락되었습니다: ${entry.File}`);
@@ -578,6 +838,7 @@ export function parseLive2dZipBytes(
         validPaths.push(found);
       }
       if (validPaths.length > 0) {
+        validPaths.sort(compareNaturalStrings);
         motionGroups[groupName] = validPaths;
       }
     }
@@ -585,42 +846,27 @@ export function parseLive2dZipBytes(
 
   // Parse .cdi3.json if present
   const cdi3Meta = cdi3Path && files.get(cdi3Path)
-    ? parseCdi3JsonText(decoder.decode(files.get(cdi3Path)!), cdi3Path)
+    ? parseCdi3JsonText(stripUtf8Bom(decoder.decode(files.get(cdi3Path)!)), cdi3Path)
     : undefined;
 
-  // Parse .items_pinned_to_model.json safely if present
+  // Parse items_pinned_to_model.json safely if present
   const pinnedItemsCount = itemsPinnedPath && files.get(itemsPinnedPath)
-    ? parsePinnedItemsCount(decoder.decode(files.get(itemsPinnedPath)!))
+    ? parsePinnedItemsCount(stripUtf8Bom(decoder.decode(files.get(itemsPinnedPath)!)))
     : undefined;
 
   // Parse .vtube.json if present
   const vtsMeta = vtubeJsonPath && files.get(vtubeJsonPath)
-    ? parseVtubeJsonText(decoder.decode(files.get(vtubeJsonPath)!), {
+    ? parseVtubeJsonText(stripUtf8Bom(decoder.decode(files.get(vtubeJsonPath)!)), {
         vtubeJsonPath,
         itemsPinnedPath,
         pinnedItemsCount,
-        resolveFilePath: (relFile) => {
-          const direct = findFileInMap(files, resolveRelativePath(baseDir, relFile));
-          if (direct) return direct;
-          // Also try matching by basename inside model directory for flat VTS references
-          const lowerBase = relFile.replace(/\\/g, '/').split('/').pop()?.toLowerCase();
-          if (!lowerBase) return null;
-          for (const key of files.keys()) {
-            if (folderPrefix && !key.toLowerCase().startsWith(folderPrefix) && modelCandidates.length > 1) {
-              continue;
-            }
-            if (key.split('/').pop()?.toLowerCase() === lowerBase) {
-              return key;
-            }
-          }
-          return null;
-        },
+        resolveFilePath: (relFile) => findFileInModelScope(files, baseDir, relFile),
       })
     : undefined;
 
   // Register VTS IdleAnimation or hotkey motions into motionGroups if not listed in model3.json
   if (vtsMeta?.idleAnimationFile) {
-    const resolvedIdle = findFileInMap(files, vtsMeta.idleAnimationFile);
+    const resolvedIdle = findFileInModelScope(files, baseDir, vtsMeta.idleAnimationFile);
     if (resolvedIdle && !seenMotionPaths.has(resolvedIdle.toLowerCase())) {
       motionGroups.Idle = [...(motionGroups.Idle ?? []), resolvedIdle];
       seenMotionPaths.add(resolvedIdle.toLowerCase());
@@ -638,7 +884,26 @@ export function parseLive2dZipBytes(
     }
   }
 
-  // Auto-generate quick actions from VTS hotkeys + CDI3 gimmick params + expressions
+  // Discover standalone .motion3.json files inside model folder (e.g. soya.motion3.json, lei.motion3.json, sleep.motion3.json)
+  const standaloneMotions = Array.from(files.keys())
+    .filter((key) => {
+      if (!key.toLowerCase().endsWith('.motion3.json')) return false;
+      if (seenMotionPaths.has(key.toLowerCase())) return false;
+      if (folderPrefix && !key.toLowerCase().startsWith(folderPrefix) && modelCandidates.length > 1) {
+        return false;
+      }
+      return true;
+    })
+    .sort(compareNaturalStrings);
+
+  for (const motionPath of standaloneMotions) {
+    const stem = motionPath.split('/').pop()?.replace(/\.motion3\.json$/i, '') || 'Motion';
+    seenMotionPaths.add(motionPath.toLowerCase());
+    const groupKey = /idle|default/i.test(stem) ? 'Idle' : stem;
+    motionGroups[groupKey] = [...(motionGroups[groupKey] ?? []), motionPath];
+  }
+
+  // Auto-generate quick actions from VTS hotkeys + CDI3 gimmick params + naturally sorted expressions
   const quickActions = buildAutoLive2dQuickActions({
     vtsMeta,
     cdi3Meta,
@@ -646,11 +911,25 @@ export function parseLive2dZipBytes(
     motionGroups,
   });
 
-  // Pick thumbnail candidate: prefer VTS icon or explicit preview/icon image, fallback to first texture
-  const imageKeys = Array.from(files.keys()).filter((k) => /\.(png|webp|jpe?g)$/i.test(k));
+  // Pick thumbnail candidate without decoding huge 8K texture atlases when a preview/icon exists:
+  // 1) VTS iconPath -> 2) explicit preview/thumb/icon/portrait image -> 3) unreferenced image outside texturePaths -> 4) first texture
+  const referencedTexSet = new Set(texturePaths.map((p) => p.toLowerCase()));
+  const imageKeys = Array.from(files.keys())
+    .filter((k) => /\.(png|webp|jpe?g)$/i.test(k))
+    .sort(compareNaturalStrings);
+  const scopedImages = folderPrefix
+    ? imageKeys.filter((k) => k.toLowerCase().startsWith(folderPrefix))
+    : imageKeys;
+  const candidateImages = scopedImages.length > 0 ? scopedImages : imageKeys;
+
+  const unreferencedImages = candidateImages.filter(
+    (k) => !referencedTexSet.has(k.toLowerCase())
+  );
   const previewPath =
     (vtsMeta?.iconPath && files.has(vtsMeta.iconPath) ? vtsMeta.iconPath : undefined) ??
-    imageKeys.find((k) => /(preview|thumb|icon|portrait)/i.test(k)) ??
+    unreferencedImages.find((k) => /(preview|thumb|icon|portrait)/i.test(k)) ??
+    unreferencedImages[0] ??
+    candidateImages.find((k) => /(preview|thumb|icon|portrait)/i.test(k)) ??
     texturePaths[0];
   const previewBytes = previewPath ? files.get(previewPath) : undefined;
   const thumbnailCandidate =
@@ -690,4 +969,12 @@ export function parseLive2dZipBytes(
     suggestedMoodBindings: buildSuggestedLive2dMoodBindings(expressions, motionGroups),
     thumbnailCandidate,
   };
+}
+
+export function parseLive2dZipBytes(
+  zipBytes: Uint8Array,
+  opts?: { strictReferencedFiles?: boolean; modelJsonPath?: string }
+): Live2dParsedArchive {
+  const index = extractNormalizedLive2dZipIndex(zipBytes);
+  return parseLive2dFromZipIndex(index, opts);
 }

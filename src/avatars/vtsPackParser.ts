@@ -138,6 +138,14 @@ function parseVtsScale(sizeValue: unknown): number {
   return Number(clamp(sizeValue, 0.55, 2.2).toFixed(3));
 }
 
+function stripUtf8Bom(text: string): string {
+  return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+}
+
+function compareNatural(a: string, b: string): number {
+  return a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
+}
+
 export function parseVtubeJsonText(
   rawText: string,
   opts?: {
@@ -149,7 +157,7 @@ export function parseVtubeJsonText(
 ): VtsPackMetadata {
   let parsed: RawVtubeJson;
   try {
-    parsed = JSON.parse(rawText) as RawVtubeJson;
+    parsed = JSON.parse(stripUtf8Bom(rawText)) as RawVtubeJson;
   } catch {
     return {
       ...(opts?.vtubeJsonPath ? { vtubeJsonPath: opts.vtubeJsonPath } : {}),
@@ -272,7 +280,7 @@ export function parseVtubeJsonText(
 export function parseCdi3JsonText(rawText: string, cdi3Path?: string): Cdi3PackMetadata {
   let parsed: RawCdi3Json;
   try {
-    parsed = JSON.parse(rawText) as RawCdi3Json;
+    parsed = JSON.parse(stripUtf8Bom(rawText)) as RawCdi3Json;
   } catch {
     return {
       ...(cdi3Path ? { cdi3Path } : {}),
@@ -385,7 +393,7 @@ export function buildAutoLive2dQuickActions(input: {
   motionGroups: Record<string, string[]>;
   maxActions?: number;
 }): Live2dQuickAction[] {
-  const limit = Math.max(4, Math.min(24, input.maxActions ?? 16));
+  const limit = Math.max(4, Math.min(96, input.maxActions ?? 64));
   const actions: Live2dQuickAction[] = [];
   const seenExpressions = new Set<string>();
   const seenMotions = new Set<string>();
@@ -470,8 +478,9 @@ export function buildAutoLive2dQuickActions(input: {
     }
   }
 
-  // 3) Remaining .exp3.json expressions as quick toggles
-  for (const expr of input.expressions) {
+  // 3) Remaining .exp3.json expressions as quick toggles (naturally sorted)
+  const sortedExpressions = [...input.expressions].sort((a, b) => compareNatural(a.name, b.name));
+  for (const expr of sortedExpressions) {
     if (seenExpressions.has(expr.name.toLowerCase())) continue;
     seenExpressions.add(expr.name.toLowerCase());
     const cat = inferQuickActionCategory(`${expr.name} ${expr.file}`);
@@ -485,8 +494,9 @@ export function buildAutoLive2dQuickActions(input: {
     });
   }
 
-  // 4) Non-idle motion groups as triggers if room remains
-  for (const [groupName, paths] of Object.entries(input.motionGroups)) {
+  // 4) Non-idle motion groups as triggers if room remains (naturally sorted)
+  const sortedGroups = Object.entries(input.motionGroups).sort(([a], [b]) => compareNatural(a, b));
+  for (const [groupName, paths] of sortedGroups) {
     if (/idle|default|normal/i.test(groupName)) continue;
     const firstPath = paths[0];
     if (!firstPath || seenMotions.has(firstPath.toLowerCase())) continue;
@@ -507,7 +517,7 @@ export function buildAutoLive2dQuickActions(input: {
 
 export function parsePinnedItemsCount(rawText: string): number {
   try {
-    const parsed = JSON.parse(rawText) as unknown;
+    const parsed = JSON.parse(stripUtf8Bom(rawText)) as unknown;
     if (Array.isArray(parsed)) return parsed.length;
     if (parsed && typeof parsed === 'object') {
       const obj = parsed as Record<string, unknown>;
