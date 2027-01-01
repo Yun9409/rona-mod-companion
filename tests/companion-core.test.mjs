@@ -79,6 +79,8 @@ import {
   rewriteModel3Textures,
 } from '../src/services/textureOptimizer.ts';
 import {
+  DEFAULT_GIMMICK_LLM_CHUNK_SIZE,
+  DEFAULT_GIMMICK_LLM_CHUNK_TIMEOUT_MS,
   applyKeyTxtEntriesToQuickActions,
   decodeKeyTxtBytes,
   expandEquivalentHotkeys,
@@ -89,6 +91,7 @@ import {
   resolveGimmickDisplayLabel,
   translateGimmickLabelOffline,
   translatePackGimmickLabels,
+  tryParseLlmGimmickPayload,
 } from '../src/services/gimmickLabelService.ts';
 import {
   COMPANION_OVERLAY_ALLOWED_ACTIONS,
@@ -559,7 +562,7 @@ test('manifest.json: enforces 6 minimal permissions and excludes models permissi
 
   assert.equal(manifest.schemaVersion, '1.0');
   assert.equal(manifest.id, 'rona-mod-companion');
-  assert.equal(manifest.version, '1.3.4');
+  assert.equal(manifest.version, '1.3.5');
   assert.equal(manifest.entry, 'index.html');
   assert.equal(manifest.mode, 'workspace-tile');
   assert.equal(manifest.repo, 'Yun9409/rona-mod-companion');
@@ -3037,4 +3040,169 @@ test('v1.3.4 regression 4: desktopOverlayBridge unsupported false fallback and s
   } finally {
     mockHostBridge.dispose();
   }
+});
+
+test('v1.3.5 regression 1: gimmick translation skips resolved Korean & complete offline labels, enforces small chunks, 20s timeout fail-fast, AbortSignal cancel, and unclosed <think>/truncated JSON recovery', async () => {
+  // Default batch size 12..15 and default chunk timeout 20000ms
+  assert.ok(DEFAULT_GIMMICK_LLM_CHUNK_SIZE >= 12 && DEFAULT_GIMMICK_LLM_CHUNK_SIZE <= 15);
+  assert.equal(DEFAULT_GIMMICK_LLM_CHUNK_TIMEOUT_MS, 20_000);
+
+  // 1) Resolved Korean existing labels + complete offline dictionary labels are excluded from LLM calls
+  const sentPayloads = [];
+  const skipActions = [
+    { id: 'a-existing-ko', label: 'MysticOrb', originalLabel: 'MysticOrb', category: 'prop', controlType: 'toggle', source: 'expression', expressionName: 'MysticOrb' },
+    { id: 'a-offline-complete', label: '外套关闭', originalLabel: '外套关闭', category: 'outfit', controlType: 'toggle', source: 'expression', expressionName: '外套关闭' },
+    { id: 'a-needs-llm-1', label: '神秘星光', originalLabel: '神秘星光', category: 'effect', controlType: 'toggle', source: 'expression', expressionName: '神秘星光' },
+    { id: 'a-needs-llm-2', label: 'AstralHaloV2', originalLabel: 'AstralHaloV2', category: 'prop', controlType: 'toggle', source: 'expression', expressionName: 'AstralHaloV2' },
+    { id: 'a-mixed-cjk', label: '볼 붉히기 神秘', originalLabel: '볼 붉히기 神秘', category: 'expression', controlType: 'toggle', source: 'expression', expressionName: '볼 붉히기 神秘' },
+  ];
+  const skipExprs = skipActions.map((a) => ({ name: a.expressionName, file: `${a.expressionName}.exp3.json` }));
+  const skipRes = await translatePackGimmickLabels({
+    quickActions: skipActions,
+    expressions: skipExprs,
+    existingLabels: {
+      'a-existing-ko': '신비 구슬',
+      'a-mixed-cjk': '볼 붉히기 神秘',
+    },
+    llmChatFn: async (req) => {
+      sentPayloads.push(JSON.parse(req.messages[0].content));
+      return {
+        text: JSON.stringify({
+          labels: {
+            'a-needs-llm-1': '신비한 별빛',
+            'a-needs-llm-2': '성간 헤일로',
+            'a-mixed-cjk': '신비한 홍조',
+          },
+        }),
+      };
+    },
+  });
+  assert.equal(sentPayloads.length, 1);
+  assert.equal('a-existing-ko' in sentPayloads[0], false, '이미 확정된 한국어 표시명은 LLM 전송에서 제외되어야 함');
+  assert.equal('a-offline-complete' in sentPayloads[0], false, '오프라인 사전으로 완전 확정되는 항목은 LLM 전송에서 제외되어야 함');
+  assert.equal('a-needs-llm-1' in sentPayloads[0], true);
+  assert.equal('a-needs-llm-2' in sentPayloads[0], true);
+  assert.equal('a-mixed-cjk' in sentPayloads[0], true);
+  assert.equal(skipRes.skippedResolvedCount, 2);
+  assert.equal(skipRes.displayLabels['a-existing-ko'], '신비 구슬');
+  assert.equal(skipRes.displayLabels['a-offline-complete'], '겉옷 끄기');
+  assert.equal(skipRes.displayLabels['a-needs-llm-1'], '신비한 별빛');
+  assert.equal(skipRes.displayLabels['a-needs-llm-2'], '성간 헤일로');
+  assert.equal(skipRes.displayLabels['a-mixed-cjk'], '신비한 홍조');
+  assert.equal(skipRes.fallbackReason, undefined);
+
+  // 2) Fail-fast on first chunk timeout: remaining chunks are NOT requested
+  const manyActions = Array.from({ length: 30 }, (_, idx) => ({
+    id: `unk-${idx}`,
+    label: `NebulaArtifact${idx}`,
+    originalLabel: `NebulaArtifact${idx}`,
+    category: 'prop',
+    controlType: 'toggle',
+    source: 'expression',
+    expressionName: `NebulaArtifact${idx}`,
+  }));
+  const manyExprs = manyActions.map((a) => ({ name: a.expressionName, file: `${a.expressionName}.exp3.json` }));
+  let timeoutCallCount = 0;
+  const progressEvents = [];
+  const timeoutStartedAt = Date.now();
+  const timeoutRes = await translatePackGimmickLabels({
+    quickActions: manyActions,
+    expressions: manyExprs,
+    chunkSize: 12,
+    chunkTimeoutMs: 80,
+    onProgress: (p) => progressEvents.push(p),
+    llmChatFn: async () => {
+      timeoutCallCount += 1;
+      return new Promise(() => {}); // Never resolves -> must timeout fail-fast
+    },
+  });
+  const elapsedMs = Date.now() - timeoutStartedAt;
+  assert.equal(timeoutCallCount, 1, '첫 청크 타임아웃 시 남은 청크를 추가로 대기하지 않고 즉시 fail-fast 해야 함');
+  assert.equal(timeoutRes.fallbackReason, 'timeout');
+  assert.equal(timeoutRes.usedLlm, false);
+  assert.ok(elapsedMs < 1500, `fail-fast 타임아웃이 지연되지 않아야 함 (elapsed=${elapsedMs}ms)`);
+  assert.equal(progressEvents.length, 1);
+  assert.equal(progressEvents[0].currentChunk, 1);
+  assert.equal(progressEvents[0].totalChunks, 3);
+
+  // 3) External AbortSignal cancellation immediately aborts pending LLM request and preserves existing labels
+  const abortCtrl = new AbortController();
+  let abortCalls = 0;
+  let observedSignalAborted = false;
+  setTimeout(() => abortCtrl.abort(), 40);
+  const abortRes = await translatePackGimmickLabels({
+    quickActions: [
+      { id: 'ab-1', label: 'CelestialRibbon', originalLabel: 'CelestialRibbon', category: 'prop', controlType: 'toggle', source: 'expression', expressionName: 'CelestialRibbon' },
+      { id: 'ab-2', label: 'SolarCrown', originalLabel: 'SolarCrown', category: 'prop', controlType: 'toggle', source: 'expression', expressionName: 'SolarCrown' },
+    ],
+    expressions: [
+      { name: 'CelestialRibbon', file: 'CelestialRibbon.exp3.json' },
+      { name: 'SolarCrown', file: 'SolarCrown.exp3.json' },
+    ],
+    existingLabels: { 'ab-1': '기존 영문 라벨' },
+    chunkSize: 1,
+    chunkTimeoutMs: 5000,
+    signal: abortCtrl.signal,
+    llmChatFn: async (req) => {
+      abortCalls += 1;
+      req.signal?.addEventListener('abort', () => {
+        observedSignalAborted = true;
+      });
+      return new Promise(() => {});
+    },
+  });
+  assert.equal(abortCalls, 1);
+  assert.equal(observedSignalAborted, true);
+  assert.equal(abortRes.aborted, true);
+  assert.equal(abortRes.fallbackReason, 'aborted');
+  assert.equal(abortRes.displayLabels['ab-1'], '기존 영문 라벨');
+
+  // 4) tryParseLlmGimmickPayload strips closed & unclosed <think>/<thought> and recovers truncated JSON pairs
+  const closedThoughtTruncated = tryParseLlmGimmickPayload(
+    '<thought>번역을 정리합니다.</thought>\n{"labels": {"k1": "별빛 눈", "k2": "신비한 날개", "k3": "중간에 잘린'
+  );
+  assert.ok(closedThoughtTruncated);
+  assert.equal(closedThoughtTruncated.labels.k1, '별빛 눈');
+  assert.equal(closedThoughtTruncated.labels.k2, '신비한 날개');
+  assert.equal(closedThoughtTruncated.labels.k3, undefined);
+
+  const unclosedThinkThenTruncated = tryParseLlmGimmickPayload(
+    '<think>생각을 정리하다가 닫는 태그를 놓쳤습니다.\n{"labels": {"k1": "은하 헤일로", "k2": "초승달 리본", "k3": "미완성'
+  );
+  assert.ok(unclosedThinkThenTruncated);
+  assert.equal(unclosedThinkThenTruncated.labels.k1, '은하 헤일로');
+  assert.equal(unclosedThinkThenTruncated.labels.k2, '초승달 리본');
+  assert.equal(unclosedThinkThenTruncated.labels.k3, undefined);
+
+  const strayClosingThink = tryParseLlmGimmickPayload(
+    '모델이 먼저 생각만 출력함...</think>\n```json\n{"labels": {"k1": "달빛 망토"}, "moods": {"happy": "k1"}}\n```'
+  );
+  assert.ok(strayClosingThink);
+  assert.equal(strayClosingThink.labels.k1, '달빛 망토');
+  assert.equal(strayClosingThink.moods.happy, 'k1');
+
+  const pureUnclosedThinkNoJson = tryParseLlmGimmickPayload(
+    '<think>아직 생각만 하는 중에 토큰 한도에 도달했습니다...'
+  );
+  assert.equal(pureUnclosedThinkNoJson, null);
+
+  // 5) End-to-end truncated JSON recovery inside translatePackGimmickLabels
+  const partialLlmRes = await translatePackGimmickLabels({
+    quickActions: [
+      { id: 'p1', label: 'StarlightAura', originalLabel: 'StarlightAura', category: 'effect', controlType: 'toggle', source: 'expression', expressionName: 'StarlightAura' },
+      { id: 'p2', label: 'MoonlitCape', originalLabel: 'MoonlitCape', category: 'outfit', controlType: 'toggle', source: 'expression', expressionName: 'MoonlitCape' },
+      { id: 'p3', label: 'NovaCrown', originalLabel: 'NovaCrown', category: 'prop', controlType: 'toggle', source: 'expression', expressionName: 'NovaCrown' },
+    ],
+    expressions: [
+      { name: 'StarlightAura', file: 'StarlightAura.exp3.json' },
+      { name: 'MoonlitCape', file: 'MoonlitCape.exp3.json' },
+      { name: 'NovaCrown', file: 'NovaCrown.exp3.json' },
+    ],
+    llmChatFn: async () => ({
+      text: '<think>reasoning...\n{"labels": {"p1": "별빛 오라", "p2": "달빛 망토", "p3": "짤린',
+    }),
+  });
+  assert.equal(partialLlmRes.usedLlm, true);
+  assert.equal(partialLlmRes.displayLabels.p1, '별빛 오라');
+  assert.equal(partialLlmRes.displayLabels.p2, '달빛 망토');
 });

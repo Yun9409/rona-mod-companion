@@ -170,6 +170,7 @@ export const AvatarRegistryModal: React.FC<AvatarRegistryModalProps> = ({
   } | null>(null);
   const [quickActionsExpanded, setQuickActionsExpanded] = useState(false);
   const [translatingGimmicks, setTranslatingGimmicks] = useState(false);
+  const [translateProgressText, setTranslateProgressText] = useState('');
   const [editingActionId, setEditingActionId] = useState<string | null>(null);
   const [editingActionDraft, setEditingActionDraft] = useState('');
   const [customQuickParamId, setCustomQuickParamId] = useState('');
@@ -180,6 +181,7 @@ export const AvatarRegistryModal: React.FC<AvatarRegistryModalProps> = ({
   // Preview object URLs for active edited static pack
   const [previewUrls, setPreviewUrls] = useState<Record<string, string>>({});
   const fileUploadMoodRef = useRef<string>('neutral');
+  const translateAbortRef = useRef<AbortController | null>(null);
   const staticFileInputRef = useRef<HTMLInputElement | null>(null);
   const live2dZipInputRef = useRef<HTMLInputElement | null>(null);
   const spineZipInputRef = useRef<HTMLInputElement | null>(null);
@@ -698,10 +700,27 @@ export const AvatarRegistryModal: React.FC<AvatarRegistryModalProps> = ({
     [storage, onPacksChanged, onToast]
   );
 
+  // Abort any in-flight gimmick translation when modal closes or unmounts
+  useEffect(() => {
+    if (!open) {
+      translateAbortRef.current?.abort();
+    }
+    return () => {
+      translateAbortRef.current?.abort();
+    };
+  }, [open]);
+
+  const handleCancelTranslateLive2dGimmicks = useCallback(() => {
+    translateAbortRef.current?.abort();
+  }, []);
+
   const handleTranslateLive2dGimmicks = useCallback(
     async (pack: AvatarPackRecord) => {
       if (!pack.live2dMeta || translatingGimmicks) return;
+      const controller = new AbortController();
+      translateAbortRef.current = controller;
       setTranslatingGimmicks(true);
+      setTranslateProgressText('기믹 이름 번역 중');
       try {
         const actions = pack.live2dQuickActions ?? pack.live2dMeta.quickActions ?? [];
         const res = await translatePackGimmickLabels({
@@ -713,6 +732,12 @@ export const AvatarRegistryModal: React.FC<AvatarRegistryModalProps> = ({
           keyTxtEntries: pack.live2dMeta.keyTxtEntries,
           cdi3ParameterDisplayNames: pack.live2dMeta.cdi3Meta?.parameterDisplayNames,
           runtime: llmRuntime,
+          signal: controller.signal,
+          onProgress: (progress) => {
+            setTranslateProgressText(
+              `기믹 이름 번역 중 ${progress.currentChunk}/${progress.totalChunks}`
+            );
+          },
         });
         await storage.updateAvatarPackMeta(pack.id, {
           gimmickDisplayLabels: res.displayLabels,
@@ -722,15 +747,35 @@ export const AvatarRegistryModal: React.FC<AvatarRegistryModalProps> = ({
         const mappedMoodCount = Object.values(res.moodBindings).filter(
           (b) => Boolean(b?.expressionName || b?.motionGroup)
         ).length;
-        const modeLabel = res.usedLlm ? 'AI 일괄 번역' : '오프라인 사전 번역';
-        onToast(
-          `${modeLabel}으로 기믹 ${res.translatedCount}개 표시명을 반영하고 대화 감정 ${mappedMoodCount}종을 자동 매핑했습니다.`,
-          'success'
-        );
+        if (res.fallbackReason === 'aborted') {
+          onToast(
+            '기믹 이름 번역을 취소했습니다. 기존 표시명과 오프라인 결과를 유지합니다.',
+            'warning'
+          );
+        } else if (res.fallbackReason === 'timeout') {
+          onToast(
+            `AI 응답 시간이 초과되어 오프라인 사전으로 전환했습니다. 기믹 ${res.translatedCount}개와 감정 ${mappedMoodCount}종을 반영했습니다.`,
+            'warning'
+          );
+        } else if (res.usedLlm) {
+          onToast(
+            `AI 번역으로 기믹 ${res.translatedCount}개 표시명을 반영하고 대화 감정 ${mappedMoodCount}종을 자동 매핑했습니다.`,
+            'success'
+          );
+        } else {
+          onToast(
+            `오프라인 사전으로 기믹 ${res.translatedCount}개 표시명을 반영하고 대화 감정 ${mappedMoodCount}종을 자동 매핑했습니다.`,
+            'success'
+          );
+        }
       } catch (err) {
         onToast(err instanceof Error ? err.message : '기믹 이름 번역에 실패했습니다.', 'error');
       } finally {
+        if (translateAbortRef.current === controller) {
+          translateAbortRef.current = null;
+        }
         setTranslatingGimmicks(false);
+        setTranslateProgressText('');
       }
     },
     [translatingGimmicks, llmRuntime, storage, onPacksChanged, onToast]
@@ -2246,28 +2291,47 @@ export const AvatarRegistryModal: React.FC<AvatarRegistryModalProps> = ({
 
                   {/* Korean display label translation & external key.txt import toolbar */}
                   <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                    <button
-                      type="button"
-                      data-translate-gimmicks-btn="true"
-                      disabled={translatingGimmicks}
-                      onClick={() => void handleTranslateLive2dGimmicks(editingPack)}
-                      className="kora-btn-primary inline-flex items-center justify-center gap-1.5 rounded-xl px-3 text-xs"
-                    >
-                      {translatingGimmicks ? (
-                        <Loader2 className="h-4 w-4 animate-spin" />
-                      ) : (
-                        <Languages className="h-4 w-4" />
+                    <div className="flex items-stretch gap-2">
+                      <button
+                        type="button"
+                        data-translate-gimmicks-btn="true"
+                        disabled={translatingGimmicks}
+                        onClick={() => void handleTranslateLive2dGimmicks(editingPack)}
+                        className="kora-btn-primary inline-flex !min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl px-3 text-xs tabular-nums"
+                      >
+                        {translatingGimmicks ? (
+                          <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
+                        ) : (
+                          <Languages className="h-4 w-4 shrink-0" />
+                        )}
+                        <span>
+                          {translatingGimmicks
+                            ? translateProgressText || '기믹 이름 번역 중'
+                            : '기믹 이름 한국어 번역'}
+                        </span>
+                      </button>
+                      {translatingGimmicks && (
+                        <button
+                          type="button"
+                          data-cancel-translate-gimmicks-btn="true"
+                          onClick={handleCancelTranslateLive2dGimmicks}
+                          className="kora-btn-danger-soft inline-flex !min-h-[44px] shrink-0 items-center justify-center gap-1 rounded-xl px-3.5 text-xs"
+                          aria-label="기믹 이름 번역 취소"
+                        >
+                          <X className="h-4 w-4 shrink-0" />
+                          <span>취소</span>
+                        </button>
                       )}
-                      {translatingGimmicks ? '기믹 이름 번역 중...' : '기믹 이름 한국어 번역'}
-                    </button>
+                    </div>
                     <button
                       type="button"
                       data-import-keytxt-btn="true"
+                      disabled={translatingGimmicks}
                       onClick={() => keyTxtInputRef.current?.click()}
-                      className="kora-btn-tonal inline-flex items-center justify-center gap-1.5 rounded-xl px-3 text-xs"
+                      className="kora-btn-tonal inline-flex !min-h-[44px] items-center justify-center gap-1.5 rounded-xl px-3 text-xs"
                     >
-                      <FileText className="h-4 w-4" />
-                      단축키 설명 .txt 가져오기
+                      <FileText className="h-4 w-4 shrink-0" />
+                      <span>단축키 설명 .txt 가져오기</span>
                     </button>
                   </div>
 

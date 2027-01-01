@@ -169,6 +169,8 @@ export const App: React.FC = () => {
   const abortControllerRef = useRef<AbortController | null>(null);
   const outreachAbortRef = useRef<AbortController | null>(null);
   const audioLipControllerRef = useRef<AudioLipSyncController | null>(null);
+  const avatarPacksRef = useRef<AvatarPackRecord[]>(avatarPacks);
+  avatarPacksRef.current = avatarPacks;
   const activeRequestIdRef = useRef<string | undefined>(undefined);
   const toastTimerRef = useRef<number | null>(null);
   const idleElapsedMsRef = useRef<number>(0);
@@ -232,6 +234,7 @@ export const App: React.FC = () => {
       storage.getStorageUsageSummary(),
       storage.loadActiveState(),
     ]);
+    avatarPacksRef.current = packs;
     setAvatarPacks(packs);
     setLocalCharacters(locals);
     setCubismCoreMeta(coreMeta);
@@ -329,17 +332,32 @@ export const App: React.FC = () => {
           }));
         }
         if (synced.characterName) setOverlaySyncedCharName(synced.characterName);
-        if (synced.avatarPackId !== undefined) setOverlaySyncedAvatarId(synced.avatarPackId);
+        if (synced.avatarPackId !== undefined) {
+          setOverlaySyncedAvatarId(synced.avatarPackId);
+          if (
+            synced.avatarPackId &&
+            !avatarPacksRef.current.some((p) => p.id === synced.avatarPackId)
+          ) {
+            void refreshStorageData();
+          }
+        }
         if (synced.mood) setCurrentMood(synced.mood);
         if (typeof synced.moodIntensity === 'number') setCurrentMoodIntensity(synced.moodIntensity);
         if (typeof synced.bubbleText === 'string') {
-          setDialogueQueue(synced.bubbleText ? [synced.bubbleText] : []);
-          setQueueIndex(0);
+          if (synced.isGenerating) {
+            setStreamingText(synced.bubbleText);
+          } else {
+            setStreamingText('');
+            setDialogueQueue(synced.bubbleText ? [synced.bubbleText] : []);
+            setQueueIndex(0);
+          }
         }
         if (typeof synced.isGenerating === 'boolean') {
           setIsGenerating(synced.isGenerating);
+          if (!synced.isGenerating) {
+            setStreamingText('');
+          }
         }
-        void refreshStorageData();
       }
     });
 
