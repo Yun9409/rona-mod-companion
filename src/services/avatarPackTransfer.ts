@@ -6,8 +6,10 @@ import {
   AVATAR_PACK_OVERSIZE_BYTES,
   type AvatarPackRecord,
   type AvatarType,
+  type AvatarViewerTransform,
   type Live2dMoodBinding,
   type Live2dPackMetadata,
+  type Live2dQuickAction,
   type SpineMoodBinding,
   type SpinePackMetadata,
   type StaticExpressionAsset,
@@ -67,6 +69,8 @@ export interface CompanionPackManifest {
     archiveFileName?: string;
     live2dMeta?: Live2dPackMetadata;
     moodBindings?: Record<string, Live2dMoodBinding>;
+    live2dQuickActions?: Live2dQuickAction[];
+    viewerTransform?: AvatarViewerTransform;
     spineMeta?: SpinePackMetadata;
     spineMoodBindings?: Record<string, SpineMoodBinding>;
     vrmMeta?: VrmPackMetadata;
@@ -344,6 +348,8 @@ export async function exportAvatarPackToZipBytes(
       ...(pack.archiveFileName ? { archiveFileName: pack.archiveFileName } : {}),
       ...(pack.live2dMeta ? { live2dMeta: pack.live2dMeta } : {}),
       ...(pack.moodBindings ? { moodBindings: pack.moodBindings } : {}),
+      ...(pack.live2dQuickActions ? { live2dQuickActions: pack.live2dQuickActions } : {}),
+      ...(pack.viewerTransform ? { viewerTransform: pack.viewerTransform } : {}),
       ...(pack.spineMeta ? { spineMeta: pack.spineMeta } : {}),
       ...(pack.spineMoodBindings ? { spineMoodBindings: pack.spineMoodBindings } : {}),
       ...(pack.vrmMeta ? { vrmMeta: pack.vrmMeta } : {}),
@@ -545,7 +551,9 @@ export async function importAvatarPackFromZipBytes(
 
     if (manifest.pack.avatarType === 'live2d') {
       try {
-        const parsed = parseLive2dZipBytes(archiveBytes);
+        const parsed = parseLive2dZipBytes(archiveBytes, {
+          modelJsonPath: manifest.pack.live2dMeta?.modelJsonPath,
+        });
         live2dMeta = parsed.metadata;
         moodBindings = manifest.pack.moodBindings ?? parsed.suggestedMoodBindings;
       } catch (err) {
@@ -601,6 +609,8 @@ export async function importAvatarPackFromZipBytes(
         (manifest.pack.avatarType === 'vrm' ? `${finalName}.vrm` : `${finalName}.zip`),
       ...(live2dMeta ? { live2dMeta } : {}),
       ...(moodBindings ? { moodBindings } : {}),
+      ...(manifest.pack.live2dQuickActions ? { live2dQuickActions: manifest.pack.live2dQuickActions } : {}),
+      ...(manifest.pack.viewerTransform ? { viewerTransform: manifest.pack.viewerTransform } : {}),
       ...(spineMeta ? { spineMeta } : {}),
       ...(spineMoodBindings ? { spineMoodBindings } : {}),
       ...(vrmMeta ? { vrmMeta } : {}),

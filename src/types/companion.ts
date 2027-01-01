@@ -6,6 +6,24 @@ export type MoodKey = BuiltInMoodKey | (string & {});
 
 export type StageDisplayMode = 'bubble' | 'visual-novel';
 
+export type StageLightingMode = 'auto' | 'fixed' | 'off';
+
+export type StageLightingTone = 'morning' | 'evening' | 'night';
+
+export type AvatarHitRegion = 'head' | 'face' | 'eyes' | 'mouth' | 'body' | 'accessory';
+
+export interface AvatarViewerTransform {
+  scale: number;
+  offsetX: number;
+  offsetY: number;
+}
+
+export const DEFAULT_AVATAR_VIEWER_TRANSFORM: AvatarViewerTransform = {
+  scale: 1,
+  offsetX: 0,
+  offsetY: 0,
+};
+
 export type CompanionLlmRuntime = 'auto' | 'llama' | 'litert' | 'aicore' | 'api' | 'server';
 
 export type IdleOutreachIntervalMinutes = 5 | 15 | 30;
@@ -53,14 +71,114 @@ export interface Live2dMoodBinding {
   motionIndex?: number;
 }
 
+export interface Live2dHitAreaEntry {
+  id: string;
+  name: string;
+  region: AvatarHitRegion;
+}
+
+export interface VtsHotkeyMetadata {
+  id: string;
+  name: string;
+  action: string;
+  file?: string;
+  resolvedPath?: string;
+  triggers: string[];
+  fadeSeconds?: number;
+  autoReset?: boolean;
+  isActive?: boolean;
+}
+
+export interface VtsParameterMapping {
+  name: string;
+  input: string;
+  outputLive2D: string;
+  inputMin?: number;
+  inputMax?: number;
+  outputMin?: number;
+  outputMax?: number;
+  smoothing?: number;
+  useBlinking?: boolean;
+  useBreathing?: boolean;
+}
+
+export interface VtsInitialTransform {
+  x: number;
+  y: number;
+  scale: number;
+  rotation?: number;
+  bounds?: {
+    width: number;
+    height: number;
+  };
+}
+
+export interface VtsPackMetadata {
+  vtubeJsonPath?: string;
+  modelName?: string;
+  iconPath?: string;
+  idleAnimationFile?: string;
+  initialTransform?: VtsInitialTransform;
+  hotkeys: VtsHotkeyMetadata[];
+  parameterMappings: VtsParameterMapping[];
+  itemsPinnedPath?: string;
+  pinnedItemsCount?: number;
+}
+
+export interface Cdi3ParameterEntry {
+  id: string;
+  name: string;
+  groupId?: string;
+  groupName?: string;
+}
+
+export interface Cdi3PartEntry {
+  id: string;
+  name: string;
+}
+
+export interface Cdi3PackMetadata {
+  cdi3Path?: string;
+  parameters: Cdi3ParameterEntry[];
+  parameterGroups: Array<{ id: string; name: string }>;
+  parts: Cdi3PartEntry[];
+  parameterDisplayNames: Record<string, string>;
+}
+
+export interface Live2dQuickAction {
+  id: string;
+  label: string;
+  category: 'expression' | 'motion' | 'prop' | 'outfit' | 'parameter';
+  controlType: 'toggle' | 'trigger' | 'slider';
+  source: 'vtube' | 'cdi3' | 'expression' | 'manual';
+  expressionName?: string;
+  motionFile?: string;
+  motionGroup?: string;
+  parameterId?: string;
+  minValue?: number;
+  maxValue?: number;
+  defaultValue?: number;
+  activeValue?: number;
+  hotkeyHint?: string;
+}
+
 export interface Live2dPackMetadata {
   modelJsonPath: string;
   moc3Path: string;
   texturePaths: string[];
   physicsPath?: string;
   posePath?: string;
+  cdi3Path?: string;
+  vtubeJsonPath?: string;
+  itemsPinnedPath?: string;
+  hitAreas?: Live2dHitAreaEntry[];
+  eyeBlinkParameterIds?: string[];
+  lipSyncParameterIds?: string[];
   expressions: Live2dExpressionEntry[];
   motionGroups: Record<string, string[]>;
+  vtsMeta?: VtsPackMetadata;
+  cdi3Meta?: Cdi3PackMetadata;
+  quickActions?: Live2dQuickAction[];
   warnings: string[];
   fileCount: number;
 }
@@ -123,6 +241,8 @@ export interface AvatarPackRecord {
   archiveFileName?: string;
   live2dMeta?: Live2dPackMetadata;
   moodBindings?: Record<string, Live2dMoodBinding>;
+  live2dQuickActions?: Live2dQuickAction[];
+  viewerTransform?: AvatarViewerTransform;
   spineMeta?: SpinePackMetadata;
   spineMoodBindings?: Record<string, SpineMoodBinding>;
   vrmMeta?: VrmPackMetadata;
@@ -154,6 +274,7 @@ export interface DialogueMessage {
   role: 'user' | 'assistant';
   text: string;
   mood: MoodKey;
+  intensity?: number;
   innerThought?: string;
   segments?: string[];
   createdAt: string;
@@ -164,6 +285,8 @@ export interface DialogueMessage {
 
 export interface CompanionStageSettings {
   displayMode: StageDisplayMode;
+  stageLightingMode: StageLightingMode;
+  stageLightingTone: StageLightingTone;
   showInnerThought: boolean;
   typingSpeedMs: number;
   autoBlink: boolean;
@@ -189,6 +312,8 @@ export interface CompanionStageSettings {
 
 export const DEFAULT_STAGE_SETTINGS: CompanionStageSettings = {
   displayMode: 'bubble',
+  stageLightingMode: 'auto',
+  stageLightingTone: 'morning',
   showInnerThought: true,
   typingSpeedMs: 24,
   autoBlink: true,
@@ -279,4 +404,20 @@ export function getMoodLabel(moodKey: string, customLabels?: Record<string, stri
 export function formatMegabytes(bytes: number): string {
   const safe = Number.isFinite(bytes) && bytes > 0 ? bytes : 0;
   return `${(safe / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+export function resolveStageLightingTone(
+  mode: StageLightingMode,
+  fixedTone: StageLightingTone,
+  dateOrHour: Date | number = new Date()
+): StageLightingTone | null {
+  if (mode === 'off') return null;
+  if (mode === 'fixed') return fixedTone;
+  const hour =
+    dateOrHour instanceof Date
+      ? dateOrHour.getHours()
+      : ((Math.floor(Number.isFinite(dateOrHour) ? dateOrHour : 12) % 24) + 24) % 24;
+  if (hour >= 5 && hour < 16) return 'morning';
+  if (hour >= 16 && hour < 21) return 'evening';
+  return 'night';
 }

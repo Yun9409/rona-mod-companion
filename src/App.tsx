@@ -31,6 +31,7 @@ import {
   DEFAULT_STAGE_SETTINGS,
   type ActiveCompanionState,
   type AvatarPackRecord,
+  type AvatarViewerTransform,
   type CompanionCharacter,
   type CompanionLlmRuntime,
   type CompanionStageSettings,
@@ -106,6 +107,7 @@ export const App: React.FC = () => {
   // Dialogue & stage state
   const [messages, setMessages] = useState<DialogueMessage[]>([]);
   const [currentMood, setCurrentMood] = useState<MoodKey>('neutral');
+  const [currentMoodIntensity, setCurrentMoodIntensity] = useState<number>(0.5);
   const [dialogueQueue, setDialogueQueue] = useState<string[]>([]);
   const [queueIndex, setQueueIndex] = useState(0);
   const [activeInnerThought, setActiveInnerThought] = useState<string | undefined>(undefined);
@@ -372,6 +374,9 @@ export const App: React.FC = () => {
       const lastAssistant = [...history].reverse().find((m) => m.role === 'assistant');
       if (lastAssistant) {
         setCurrentMood(lastAssistant.mood || 'neutral');
+        setCurrentMoodIntensity(
+          typeof lastAssistant.intensity === 'number' ? lastAssistant.intensity : 0.7
+        );
         const segs =
           lastAssistant.segments && lastAssistant.segments.length > 0
             ? lastAssistant.segments
@@ -381,6 +386,7 @@ export const App: React.FC = () => {
         setActiveInnerThought(lastAssistant.innerThought);
       } else {
         setCurrentMood('neutral');
+        setCurrentMoodIntensity(0.5);
         const introSegs = splitDialogueIntoQueue(activeCharacter.firstMessage, 4);
         setDialogueQueue(introSegs);
         setQueueIndex(0);
@@ -435,6 +441,16 @@ export const App: React.FC = () => {
       void handleBindAvatarToCharacter(activeCharacter.id, packId);
     },
     [handleBindAvatarToCharacter, activeCharacter.id]
+  );
+
+  const handleSaveViewerTransform = useCallback(
+    (packId: string, viewerTransform: AvatarViewerTransform) => {
+      setAvatarPacks((prev) =>
+        prev.map((p) => (p.id === packId ? { ...p, viewerTransform } : p))
+      );
+      void storage.updateAvatarPackMeta(packId, { viewerTransform });
+    },
+    [storage]
   );
 
   const availableMoods = useMemo(() => {
@@ -529,6 +545,7 @@ export const App: React.FC = () => {
           role: 'assistant',
           text: result.parsed.text,
           mood: result.parsed.mood,
+          intensity: result.parsed.intensity,
           innerThought: result.parsed.innerThought,
           segments: result.parsed.segments,
           createdAt: new Date().toISOString(),
@@ -541,6 +558,7 @@ export const App: React.FC = () => {
         void storage.saveChatHistory(activeCharacter.id, nextHistory);
 
         setCurrentMood(result.parsed.mood);
+        setCurrentMoodIntensity(result.parsed.intensity);
         setDialogueQueue(result.parsed.segments);
         setQueueIndex(0);
         setActiveInnerThought(result.parsed.innerThought);
@@ -658,6 +676,7 @@ export const App: React.FC = () => {
         role: 'assistant',
         text: result.parsed.text,
         mood: result.parsed.mood,
+        intensity: result.parsed.intensity,
         innerThought: result.parsed.innerThought,
         segments: result.parsed.segments,
         createdAt: new Date().toISOString(),
@@ -671,6 +690,7 @@ export const App: React.FC = () => {
         return nextHistory;
       });
       setCurrentMood(result.parsed.mood);
+      setCurrentMoodIntensity(result.parsed.intensity);
       setDialogueQueue(result.parsed.segments);
       setQueueIndex(0);
       setActiveInnerThought(result.parsed.innerThought);
@@ -923,6 +943,7 @@ export const App: React.FC = () => {
         settings={settings}
         compactMode={settings.compactMode}
         currentMood={currentMood}
+        currentMoodIntensity={currentMoodIntensity}
         dialogueQueue={dialogueQueue}
         queueIndex={queueIndex}
         innerThought={activeInnerThought}
@@ -938,7 +959,11 @@ export const App: React.FC = () => {
         }
         onExitCompactMode={() => handleUpdateSettings({ compactMode: false })}
         onUserInteraction={markUserActivity}
-        onRestoreBaseMood={() => setCurrentMood('neutral')}
+        onRestoreBaseMood={() => {
+          setCurrentMood('neutral');
+          setCurrentMoodIntensity(0.5);
+        }}
+        onSaveViewerTransform={handleSaveViewerTransform}
         onOpenAvatarRegistry={() => setAvatarModalOpen(true)}
         onOpenSettings={() => setSettingsModalOpen(true)}
       />

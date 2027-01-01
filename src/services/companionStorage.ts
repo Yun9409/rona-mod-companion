@@ -337,7 +337,10 @@ export class CompanionStorageService {
         | 'basePrompt'
         | 'fixedSeed'
         | 'customMoodLabels'
+        | 'live2dMeta'
         | 'moodBindings'
+        | 'live2dQuickActions'
+        | 'viewerTransform'
         | 'spineMoodBindings'
         | 'vrmMoodBindings'
       >
@@ -481,6 +484,15 @@ export class CompanionStorageService {
     }
 
     const totalBytes = archiveSaved.byteLength + (thumbnailByteLength ?? 0);
+    const vtsInit = input.live2dMeta.vtsMeta?.initialTransform;
+    const initialViewerTransform = vtsInit
+      ? {
+          scale: vtsInit.scale,
+          offsetX: vtsInit.x,
+          offsetY: vtsInit.y,
+        }
+      : undefined;
+
     const pack: AvatarPackRecord = {
       id,
       name: input.name.trim() || input.archiveFileName.replace(/\.zip$/i, '') || 'Live2D 아바타',
@@ -495,6 +507,8 @@ export class CompanionStorageService {
       archiveFileName: input.archiveFileName,
       live2dMeta: input.live2dMeta,
       moodBindings: input.moodBindings,
+      ...(input.live2dMeta.quickActions ? { live2dQuickActions: input.live2dMeta.quickActions } : {}),
+      ...(initialViewerTransform ? { viewerTransform: initialViewerTransform } : {}),
       totalBytes,
       oversizeWarning: totalBytes > AVATAR_PACK_OVERSIZE_BYTES,
     };
@@ -503,6 +517,39 @@ export class CompanionStorageService {
     all.unshift(pack);
     await this.saveAvatarPacksIndex(all);
     return pack;
+  }
+
+  async replaceLive2dArchiveZip(
+    packId: string,
+    zipBytes: Uint8Array,
+    live2dMeta: Live2dPackMetadata
+  ): Promise<AvatarPackRecord | null> {
+    const all = await this.listAvatarPacks();
+    const idx = all.findIndex((p) => p.id === packId);
+    if (idx === -1) return null;
+    const target = all[idx];
+    if (target.avatarType !== 'live2d') return target;
+
+    const archiveSaved = await this.saveManagedBlob(zipBytes, 'application/zip', {
+      ownerType: 'avatar-archive',
+      ownerId: target.id,
+    });
+    if (target.archiveBlobKey) {
+      await this.reclaimBlobKey(target.archiveBlobKey);
+    }
+
+    const nextPack: AvatarPackRecord = {
+      ...target,
+      archiveBlobKey: archiveSaved.blobKey,
+      archiveByteLength: archiveSaved.byteLength,
+      live2dMeta,
+      updatedAt: new Date().toISOString(),
+    };
+    nextPack.totalBytes = this.computeAvatarPackBytes(nextPack);
+    nextPack.oversizeWarning = nextPack.totalBytes > AVATAR_PACK_OVERSIZE_BYTES;
+    all[idx] = nextPack;
+    await this.saveAvatarPacksIndex(all);
+    return nextPack;
   }
 
   async createSpineAvatarPack(input: {

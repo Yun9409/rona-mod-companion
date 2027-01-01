@@ -1,10 +1,18 @@
-import type { AvatarPackRecord } from '../types/companion.ts';
 import type {
-  AvatarAdapter,
-  AvatarMountContext,
-  AvatarRuntimeStatus,
-  AvatarTouchZone,
-  TouchReactionMood,
+  AvatarHitRegion,
+  AvatarPackRecord,
+  AvatarViewerTransform,
+  MoodKey,
+} from '../types/companion.ts';
+import {
+  clampViewerTransform,
+  type AvatarAdapter,
+  type AvatarGestureKind,
+  type AvatarHitAreaMatch,
+  type AvatarMountContext,
+  type AvatarRuntimeStatus,
+  type AvatarTouchZone,
+  type TouchReactionMood,
 } from './avatarAdapter.ts';
 import { parseLive2dZipBytes } from './live2dPackParser.ts';
 import type { Live2dWebglRenderer } from './live2dWebglRenderer.ts';
@@ -18,6 +26,9 @@ export class Live2dAvatarAdapter implements AvatarAdapter {
   private fallbackObjectUrl: string | null = null;
   private fallbackWrap: HTMLDivElement | null = null;
   private fallbackImg: HTMLImageElement | null = null;
+  private viewerTransform: AvatarViewerTransform = { scale: 1, offsetX: 0, offsetY: 0 };
+  private lookX = 0;
+  private lookY = 0;
   private manualPaused = false;
   private disposed = false;
 
@@ -41,6 +52,7 @@ export class Live2dAvatarAdapter implements AvatarAdapter {
     this.disposed = false;
     this.container = container;
     this.pack = pack;
+    this.viewerTransform = clampViewerTransform(pack.viewerTransform);
     container.innerHTML = '';
 
     if (typeof document !== 'undefined') {
@@ -79,7 +91,9 @@ export class Live2dAvatarAdapter implements AvatarAdapter {
     }
 
     try {
-      const parsed = parseLive2dZipBytes(archiveRec.bytes);
+      const parsed = parseLive2dZipBytes(archiveRec.bytes, {
+        modelJsonPath: pack.live2dMeta?.modelJsonPath,
+      });
       // Lazy-load WebGL renderer only when Live2D model actually mounts with Cubism Core
       const webglModule = await import('./live2dWebglRenderer.ts');
       const core = await webglModule.ensureCubismCoreLoaded(async () => coreBytes);
@@ -98,6 +112,7 @@ export class Live2dAvatarAdapter implements AvatarAdapter {
         files: parsed.files,
         metadata: parsed.metadata,
         moodBindings: pack.moodBindings ?? parsed.suggestedMoodBindings,
+        viewerTransform: this.viewerTransform,
         powerSave30Fps: context.settings.powerSave30Fps,
         maxDpr: context.settings.maxDpr,
         autoBlink: context.settings.autoBlink,
@@ -119,6 +134,13 @@ export class Live2dAvatarAdapter implements AvatarAdapter {
             : '실시간 렌더링 대신 썸네일로 표시합니다.',
       };
     }
+  }
+
+  private applyFallbackTransform(): void {
+    if (!this.fallbackWrap) return;
+    const tx = this.lookX * 6 + this.viewerTransform.offsetX * 160;
+    const ty = this.lookY * 3.5 + this.viewerTransform.offsetY * 160;
+    this.fallbackWrap.style.transform = `translate3d(${tx.toFixed(1)}px, ${ty.toFixed(1)}px, 0) scale(${this.viewerTransform.scale.toFixed(3)})`;
   }
 
   private async mountThumbnailFallback(
@@ -166,11 +188,16 @@ export class Live2dAvatarAdapter implements AvatarAdapter {
     }
 
     container.appendChild(wrap);
+    this.applyFallbackTransform();
   }
 
   setMood(moodKey: string): void {
     const motionGroups = this.pack?.live2dMeta?.motionGroups ?? {};
     this.renderer?.setMood(moodKey, motionGroups);
+  }
+
+  setMoodIntensity(intensity: number): void {
+    this.renderer?.setMoodIntensity(intensity);
   }
 
   setSpeaking(active: boolean): void {
@@ -186,11 +213,11 @@ export class Live2dAvatarAdapter implements AvatarAdapter {
   }
 
   setLookAt(x: number, y: number): void {
-    const safeX = Math.max(-1, Math.min(1, Number.isFinite(x) ? x : 0));
-    const safeY = Math.max(-1, Math.min(1, Number.isFinite(y) ? y : 0));
-    this.renderer?.setLookAt(safeX, safeY);
-    if (!this.renderer && this.fallbackWrap) {
-      this.fallbackWrap.style.transform = `translate3d(${(safeX * 6).toFixed(1)}px, ${(safeY * 3.5).toFixed(1)}px, 0)`;
+    this.lookX = Math.max(-1, Math.min(1, Number.isFinite(x) ? x : 0));
+    this.lookY = Math.max(-1, Math.min(1, Number.isFinite(y) ? y : 0));
+    this.renderer?.setLookAt(this.lookX, this.lookY);
+    if (!this.renderer) {
+      this.applyFallbackTransform();
     }
   }
 
@@ -198,32 +225,75 @@ export class Live2dAvatarAdapter implements AvatarAdapter {
     this.renderer?.setIdleEyeMovement(enabled);
   }
 
+  setViewerTransform(transform: AvatarViewerTransform): void {
+    this.viewerTransform = clampViewerTransform(transform);
+    this.renderer?.setViewerTransform(this.viewerTransform);
+    if (!this.renderer) {
+      this.applyFallbackTransform();
+    }
+  }
+
+  hitTest(normalizedX: number, normalizedY: number): AvatarHitAreaMatch | null {
+    return this.renderer?.hitTest(normalizedX, normalizedY) ?? null;
+  }
+
+  setPettingState(active: boolean, x = 0, y = 0): void {
+    this.renderer?.setPettingState(active, x, y);
+    if (!this.renderer && active) {
+      this.setLookAt(x, y);
+    }
+  }
+
   triggerInteractionPulse(zone: AvatarTouchZone, mood: TouchReactionMood): void {
-    this.renderer?.triggerInteractionPulse(zone, mood);
+    this.triggerGestureReaction('single-tap', zone === 'head' ? 'head' : 'body', mood);
+  }
+
+  triggerGestureReaction(gesture: AvatarGestureKind, region: AvatarHitRegion, mood: MoodKey): void {
+    const zone: AvatarTouchZone = region === 'head' || region === 'face' || region === 'eyes' || region === 'mouth' ? 'head' : 'center';
+    this.renderer?.triggerGestureReaction(gesture, region, mood, zone);
     if (!this.renderer && this.fallbackImg && typeof this.fallbackImg.animate === 'function') {
       const keyframes: Keyframe[] =
-        zone === 'head'
+        gesture === 'double-tap'
           ? [
-              { transform: 'translate3d(0, 0, 0) scale(1, 1) rotate(0deg)' },
-              { transform: 'translate3d(0, 5px, 0) scale(1.015, 0.98) rotate(1.5deg)' },
-              { transform: 'translate3d(0, 0, 0) scale(1, 1) rotate(-1deg)' },
-              { transform: 'translate3d(0, 0, 0) scale(1, 1) rotate(0deg)' },
+              { transform: 'translate3d(0, 0, 0) scale(1)' },
+              { transform: 'translate3d(0, -14px, 0) scale(1.03)' },
+              { transform: 'translate3d(0, 0, 0) scale(1)' },
             ]
-          : zone === 'center'
+          : gesture === 'rapid-tap'
             ? [
                 { transform: 'translate3d(0, 0, 0) rotate(0deg)' },
-                { transform: 'translate3d(5px, 0, 0) rotate(1.8deg)' },
-                { transform: 'translate3d(-4px, 0, 0) rotate(-1.5deg)' },
+                { transform: 'translate3d(-7px, 0, 0) rotate(-2.4deg)' },
+                { transform: 'translate3d(7px, 0, 0) rotate(2.4deg)' },
+                { transform: 'translate3d(-4px, 0, 0) rotate(-1.4deg)' },
                 { transform: 'translate3d(0, 0, 0) rotate(0deg)' },
               ]
-            : [
-                { transform: 'translate3d(0, 0, 0) rotate(0deg)' },
-                { transform: 'translate3d(0, -10px, 0) rotate(2deg)' },
-                { transform: 'translate3d(0, -3px, 0) rotate(-1.6deg)' },
-                { transform: 'translate3d(0, 0, 0) rotate(0deg)' },
-              ];
+            : zone === 'head'
+              ? [
+                  { transform: 'translate3d(0, 0, 0) scale(1, 1) rotate(0deg)' },
+                  { transform: 'translate3d(0, 5px, 0) scale(1.015, 0.98) rotate(1.5deg)' },
+                  { transform: 'translate3d(0, 0, 0) scale(1, 1) rotate(-1deg)' },
+                  { transform: 'translate3d(0, 0, 0) scale(1, 1) rotate(0deg)' },
+                ]
+              : [
+                  { transform: 'translate3d(0, 0, 0) rotate(0deg)' },
+                  { transform: 'translate3d(5px, 0, 0) rotate(1.8deg)' },
+                  { transform: 'translate3d(-4px, 0, 0) rotate(-1.5deg)' },
+                  { transform: 'translate3d(0, 0, 0) rotate(0deg)' },
+                ];
       this.fallbackImg.animate(keyframes, { duration: 640, easing: 'ease-out' });
     }
+  }
+
+  setQuickActionExpression(expressionName: string, active: boolean): void {
+    this.renderer?.setQuickActionExpression(expressionName, active);
+  }
+
+  triggerQuickActionMotion(motionFile?: string, motionGroup?: string): void {
+    this.renderer?.triggerQuickActionMotion(motionFile, motionGroup);
+  }
+
+  setQuickActionParameter(parameterId: string, value: number | null): void {
+    this.renderer?.setQuickActionParameter(parameterId, value);
   }
 
   updateRenderOptions(opts: { powerSave30Fps?: boolean; maxDpr?: number }): void {

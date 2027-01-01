@@ -25,6 +25,8 @@ import {
   type CubismCoreMeta,
   type IdleOutreachIntervalMinutes,
   type SpineRuntimeMeta,
+  type StageLightingMode,
+  type StageLightingTone,
   type StorageUsageSummary,
 } from '../types/companion.ts';
 
@@ -51,6 +53,18 @@ export interface StageSettingsModalProps {
     onConfirm: () => Promise<void>;
   }) => void;
 }
+
+const LIGHTING_MODE_CHOICES: ReadonlyArray<{ value: StageLightingMode; label: string }> = [
+  { value: 'auto', label: '자동' },
+  { value: 'fixed', label: '고정' },
+  { value: 'off', label: '끔' },
+];
+
+const LIGHTING_TONE_CHOICES: ReadonlyArray<{ value: StageLightingTone; label: string }> = [
+  { value: 'morning', label: '아침' },
+  { value: 'evening', label: '저녁' },
+  { value: 'night', label: '밤' },
+];
 
 const RUNTIME_CHOICES: ReadonlyArray<{ value: CompanionLlmRuntime; label: string }> = [
   { value: 'auto', label: '자동 선택' },
@@ -230,6 +244,50 @@ export const StageSettingsModal: React.FC<StageSettingsModalProps> = ({
                 </button>
               </div>
 
+              {/* Stage Time-of-Day Lighting Controls */}
+              <div className="flex flex-col gap-2 rounded-xl border px-3.5 py-3" style={{ borderColor: 'var(--kora-border)' }}>
+                <div>
+                  <p className="text-[14px] font-medium" style={{ color: 'var(--kora-text)' }}>
+                    배경 시간대 조명
+                  </p>
+                  <p className="text-xs" style={{ color: 'var(--kora-text-muted)' }}>
+                    아침·저녁·밤 시간대에 맞춰 스테이지 배경 조명 톤을 부드럽게 전환합니다.
+                  </p>
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  {LIGHTING_MODE_CHOICES.map((opt) => (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      data-lighting-mode={opt.value}
+                      onClick={() => onUpdateSettings({ stageLightingMode: opt.value })}
+                      className={`rounded-xl px-3 text-[13px] ${
+                        settings.stageLightingMode === opt.value ? 'kora-btn-primary' : 'kora-btn-glass'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+                {settings.stageLightingMode === 'fixed' && (
+                  <div className="grid grid-cols-3 gap-2">
+                    {LIGHTING_TONE_CHOICES.map((opt) => (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        data-lighting-tone={opt.value}
+                        onClick={() => onUpdateSettings({ stageLightingTone: opt.value })}
+                        className={`rounded-xl px-3 text-[13px] ${
+                          settings.stageLightingTone === opt.value ? 'kora-btn-tonal' : 'kora-btn-glass'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
               <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border px-3.5 py-3" style={{ borderColor: 'var(--kora-border)' }}>
                 <div>
                   <p className="text-[14px] font-medium" style={{ color: 'var(--kora-text)' }}>
@@ -305,7 +363,7 @@ export const StageSettingsModal: React.FC<StageSettingsModalProps> = ({
                     아바타 터치 반응
                   </p>
                   <p className="text-xs" style={{ color: 'var(--kora-text-muted)' }}>
-                    아바타의 상단·중앙·하단을 탭하면 임시 표정과 짧은 반응을 보여줍니다.
+                    싱글 탭, 더블 탭, 연속 연타와 길게 눌러 쓰다듬기에 맞춰 표정과 반응을 보여줍니다.
                   </p>
                 </div>
                 <input

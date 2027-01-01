@@ -9,9 +9,24 @@ import {
 export interface ParsedCompanionReply {
   text: string;
   mood: MoodKey;
+  intensity: number;
   innerThought?: string;
   segments: string[];
   parseMode: 'json' | 'tag' | 'fallback';
+}
+
+export function clampEmotionIntensity(rawValue: unknown, fallback = 0.7): number {
+  const safeFallback = Number.isFinite(fallback) ? Math.max(0, Math.min(1, fallback)) : 0.7;
+  if (typeof rawValue === 'number' && Number.isFinite(rawValue)) {
+    return Number(Math.max(0, Math.min(1, rawValue)).toFixed(3));
+  }
+  if (typeof rawValue === 'string' && rawValue.trim()) {
+    const parsed = Number(rawValue.trim());
+    if (Number.isFinite(parsed)) {
+      return Number(Math.max(0, Math.min(1, parsed)).toFixed(3));
+    }
+  }
+  return Number(safeFallback.toFixed(3));
 }
 
 const MOOD_SYNONYMS: Record<string, string> = {
@@ -209,6 +224,7 @@ export function parseCompanionResponse(rawOutput: string, allowedMoods?: string[
     return {
       text: '...',
       mood: 'neutral',
+      intensity: 0.5,
       segments: ['...'],
       parseMode: 'fallback',
     };
@@ -237,6 +253,11 @@ export function parseCompanionResponse(rawOutput: string, allowedMoods?: string[
 
     if (rawDialogue) {
       const mood = normalizeMoodKey(jsonObj.mood ?? jsonObj.emotion, allowedMoods);
+      const defaultIntensity = mood === 'neutral' ? 0.5 : 0.7;
+      const intensity = clampEmotionIntensity(
+        jsonObj.intensity ?? jsonObj.moodIntensity ?? jsonObj.emotion_intensity,
+        defaultIntensity
+      );
       const rawThought = jsonObj.innerThought ?? jsonObj.inner_thought ?? jsonObj.thought;
       const innerThought = typeof rawThought === 'string' && rawThought.trim() ? rawThought.trim() : undefined;
       const segments =
@@ -247,6 +268,7 @@ export function parseCompanionResponse(rawOutput: string, allowedMoods?: string[
       return {
         text: rawDialogue,
         mood,
+        intensity,
         ...(innerThought ? { innerThought } : {}),
         segments: segments.length > 0 ? segments : [rawDialogue],
         parseMode: 'json',
@@ -254,9 +276,10 @@ export function parseCompanionResponse(rawOutput: string, allowedMoods?: string[
     }
   }
 
-  // Stage 2: Inline mood / thought tags
+  // Stage 2: Inline mood / intensity / thought tags
   let working = cleanedRaw;
   let detectedMood: MoodKey | null = null;
+  let detectedIntensity: number | null = null;
   let detectedThought: string | undefined;
 
   const moodTagRegex = /\[(?:mood|emotion)\s*:\s*([^\]\r\n]+)\]/gi;
@@ -265,6 +288,13 @@ export function parseCompanionResponse(rawOutput: string, allowedMoods?: string[
     detectedMood = normalizeMoodKey(moodMatch[1], allowedMoods);
   }
   working = working.replace(moodTagRegex, '').trim();
+
+  const intensityTagRegex = /\[(?:intensity|강도)\s*:\s*([^\]\r\n]+)\]/gi;
+  let intensityMatch: RegExpExecArray | null;
+  while ((intensityMatch = intensityTagRegex.exec(working)) !== null) {
+    detectedIntensity = clampEmotionIntensity(intensityMatch[1], 0.7);
+  }
+  working = working.replace(intensityTagRegex, '').trim();
 
   const bracketThoughtRegex = /\[(?:thought|innerThought|inner_thought|속마음)\s*:\s*([^\]]+)\]/gi;
   const bracketThoughtMatch = bracketThoughtRegex.exec(working);
@@ -280,12 +310,14 @@ export function parseCompanionResponse(rawOutput: string, allowedMoods?: string[
   }
   working = working.replace(xmlThoughtRegex, '').trim();
 
-  if (detectedMood !== null || detectedThought !== undefined) {
+  if (detectedMood !== null || detectedThought !== undefined || detectedIntensity !== null) {
     const safeText = working || cleanedRaw;
+    const finalMood = detectedMood ?? 'neutral';
     const segments = splitDialogueIntoQueue(safeText, 4);
     return {
       text: safeText,
-      mood: detectedMood ?? 'neutral',
+      mood: finalMood,
+      intensity: detectedIntensity ?? (finalMood === 'neutral' ? 0.5 : 0.7),
       ...(detectedThought ? { innerThought: detectedThought } : {}),
       segments: segments.length > 0 ? segments : [safeText],
       parseMode: 'tag',
@@ -297,6 +329,7 @@ export function parseCompanionResponse(rawOutput: string, allowedMoods?: string[
   return {
     text: cleanedRaw,
     mood: 'neutral',
+    intensity: 0.5,
     segments: segments.length > 0 ? segments : [cleanedRaw],
     parseMode: 'fallback',
   };
@@ -336,11 +369,11 @@ export function buildCompanionSystemPrompt(params: {
 
   if (params.showInnerThought) {
     blocks.push(
-      `[응답 형식]\n가능하면 아래 JSON 형식으로만 답하세요.\n{"mood":"${moods[0]}","text":"대사 내용","innerThought":"짧은 속마음 한 문장"}\n사용 가능한 mood 값: ${moods.join(', ')}\nJSON 작성이 어렵다면 맨 앞에 [mood:표정키] 태그를 붙여 대사를 작성하세요.`
+      `[응답 형식]\n가능하면 아래 JSON 형식으로만 답하세요.\n{"mood":"${moods[0]}","intensity":0.7,"text":"대사 내용","innerThought":"짧은 속마음 한 문장"}\n사용 가능한 mood 값: ${moods.join(', ')}\nintensity는 0.0~1.0 범위의 감정 강도 선택 항목입니다.\nJSON 작성이 어렵다면 맨 앞에 [mood:표정키] 태그를 붙여 대사를 작성하세요.`
     );
   } else {
     blocks.push(
-      `[응답 형식]\n가능하면 아래 JSON 형식으로만 답하세요.\n{"mood":"${moods[0]}","text":"대사 내용"}\n사용 가능한 mood 값: ${moods.join(', ')}\nJSON 작성이 어렵다면 맨 앞에 [mood:표정키] 태그를 붙여 대사를 작성하세요.`
+      `[응답 형식]\n가능하면 아래 JSON 형식으로만 답하세요.\n{"mood":"${moods[0]}","intensity":0.7,"text":"대사 내용"}\n사용 가능한 mood 값: ${moods.join(', ')}\nintensity는 0.0~1.0 범위의 감정 강도 선택 항목입니다.\nJSON 작성이 어렵다면 맨 앞에 [mood:표정키] 태그를 붙여 대사를 작성하세요.`
     );
   }
 

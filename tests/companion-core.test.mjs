@@ -13,10 +13,27 @@ import {
 } from '../src/services/companionStorage.ts';
 import {
   Live2dPackValidationError,
+  classifyLive2dHitAreaRegion,
+  listLive2dModelCandidates,
+  normalizeLive2dArchivePath,
   parseLive2dZipBytes,
 } from '../src/avatars/live2dPackParser.ts';
 import {
+  computeEmotionIntensityParams,
+  computeLive2dProjection,
+  releaseCubismResources,
+  resolveCubismRenderOrders,
+  verifyMocConsistency,
+} from '../src/avatars/live2dWebglRenderer.ts';
+import {
+  buildAutoLive2dQuickActions,
+  parseCdi3JsonText,
+  parseVtubeJsonText,
+  resolveCdi3ParameterLabel,
+} from '../src/avatars/vtsPackParser.ts';
+import {
   buildIdleOutreachPrompt,
+  clampEmotionIntensity,
   evaluateIdleOutreachGuard,
   isWithinQuietHours,
   parseCompanionResponse,
@@ -26,11 +43,19 @@ import {
 import {
   DEFAULT_TOUCH_COOLDOWN_MS,
   ReservedAvatarAdapter,
+  clampViewerTransform,
   computeTypingLipSyncLevel,
+  evaluateAvatarGesture,
   evaluateAvatarTouchInteraction,
   getAvatarTypeSupportInfo,
+  resolveAvatarHitTarget,
   resolveAvatarTouchZone,
 } from '../src/avatars/avatarAdapter.ts';
+import {
+  analyzeArchiveTextureOptimization,
+  optimizeLive2dZipTextures,
+  readImageDimensions,
+} from '../src/services/textureOptimizer.ts';
 import { createAvatarAdapter } from '../src/avatars/avatarFactory.ts';
 import {
   SpinePackValidationError,
@@ -51,7 +76,11 @@ import {
   computeAudioRmsLevel,
   evaluateSpeechLipSyncCurve,
 } from '../src/services/lipSyncEngine.ts';
-import { DEFAULT_STAGE_SETTINGS } from '../src/types/companion.ts';
+import {
+  AVATAR_PACK_OVERSIZE_BYTES,
+  DEFAULT_STAGE_SETTINGS,
+  resolveStageLightingTone,
+} from '../src/types/companion.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -491,7 +520,7 @@ test('manifest.json: enforces 6 minimal permissions and excludes models permissi
 
   assert.equal(manifest.schemaVersion, '1.0');
   assert.equal(manifest.id, 'rona-mod-companion');
-  assert.equal(manifest.version, '1.2.0');
+  assert.equal(manifest.version, '1.3.0');
   assert.equal(manifest.entry, 'index.html');
   assert.equal(manifest.mode, 'workspace-tile');
   assert.equal(manifest.repo, 'Yun9409/rona-mod-companion');
@@ -921,4 +950,521 @@ test('companionStorage: Spine runtime local registration, storage summary, and 0
   const summaryAfter = await storage.getStorageUsageSummary();
   assert.equal(summaryAfter.spineRuntimeBytes, 0);
   assert.equal(summaryAfter.totalBytes, 0);
+});
+
+function makeFakePngWithDimensions(width, height, extraBytes = 0) {
+  const bytes = new Uint8Array(24 + extraBytes);
+  bytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+  bytes.set([0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52], 8);
+  const dv = new DataView(bytes.buffer);
+  dv.setUint32(16, width, false);
+  dv.setUint32(20, height, false);
+  return bytes;
+}
+
+test('live2dWebglRenderer: Cubism 5 R5 renderOrders fallback, moc._release, hasMocConsistency, and CanvasOrigin projection', () => {
+  // 1) Core 4.x style drawables.renderOrders direct property
+  const core4Model = {
+    drawables: {
+      count: 3,
+      renderOrders: new Int32Array([2, 0, 1]),
+      drawOrders: new Int32Array([0, 1, 2]),
+    },
+  };
+  assert.deepEqual(Array.from(resolveCubismRenderOrders(core4Model)), [2, 0, 1]);
+
+  // 2) Cubism 5 R5 (Core 6.x) where drawables.renderOrders is undefined and model.getRenderOrders() is used
+  const core6R5Model = {
+    drawables: {
+      count: 3,
+      renderOrders: undefined,
+      drawOrders: new Int32Array([0, 1, 2]),
+    },
+    getRenderOrders() {
+      return new Int32Array([10, 30, 20]);
+    },
+  };
+  assert.deepEqual(Array.from(resolveCubismRenderOrders(core6R5Model)), [10, 30, 20]);
+
+  // 3) moc._release native cleanup verification
+  let mocNativeReleased = 0;
+  let mocLegacyReleased = 0;
+  let modelNativeReleased = 0;
+  releaseCubismResources(
+    { _release: () => { modelNativeReleased += 1; } },
+    { _release: () => { mocNativeReleased += 1; }, release: () => { mocLegacyReleased += 1; } }
+  );
+  assert.equal(mocNativeReleased, 1);
+  assert.equal(mocLegacyReleased, 0);
+  assert.equal(modelNativeReleased, 1);
+
+  // 4) Live2DCubismCore.Moc.prototype.hasMocConsistency guard
+  let checkedBufferLen = 0;
+  const fakeCorePass = {
+    Moc: {
+      fromArrayBuffer: () => null,
+      prototype: {
+        hasMocConsistency(buf) {
+          checkedBufferLen = buf.byteLength;
+          return true;
+        },
+      },
+    },
+    Model: { fromMoc: () => null },
+  };
+  const sampleBuf = new Uint8Array([0x4d, 0x4f, 0x43, 0x33]).buffer;
+  assert.equal(verifyMocConsistency(fakeCorePass, sampleBuf), true);
+  assert.equal(checkedBufferLen, 4);
+
+  const fakeCoreFail = {
+    Moc: {
+      fromArrayBuffer: () => null,
+      prototype: {
+        hasMocConsistency() {
+          return false;
+        },
+      },
+    },
+    Model: { fromMoc: () => null },
+  };
+  assert.equal(verifyMocConsistency(fakeCoreFail, sampleBuf), false);
+
+  // 5) CanvasOriginX / CanvasOriginY reflection in projection
+  const centeredProj = computeLive2dProjection({
+    canvasInfo: { CanvasWidth: 1000, CanvasHeight: 1000, CanvasOriginX: 500, CanvasOriginY: 500, PixelsPerUnit: 500 },
+    viewportWidth: 800,
+    viewportHeight: 800,
+  });
+  const shiftedProj = computeLive2dProjection({
+    canvasInfo: { CanvasWidth: 1000, CanvasHeight: 1000, CanvasOriginX: 700, CanvasOriginY: 800, PixelsPerUnit: 500 },
+    viewportWidth: 800,
+    viewportHeight: 800,
+  });
+  assert.equal(centeredProj.offsetX, 0);
+  assert.ok(shiftedProj.offsetX > centeredProj.offsetX);
+  assert.ok(shiftedProj.offsetY < centeredProj.offsetY);
+});
+
+test('vtsPackParser: parses .vtube.json, .cdi3.json display names, and auto-extracts quick action buttons', () => {
+  const vtubeJson = {
+    Version: 1,
+    Name: '아로나 VTS',
+    FileReferences: {
+      Icon: 'icon.png',
+      Model: 'arona.model3.json',
+      IdleAnimation: 'motions/idle.motion3.json',
+    },
+    SavedModelPosition: {
+      Position: { x: 0.12, y: -0.08, z: 0 },
+      Rotation: 2,
+      Size: 25,
+    },
+    ModelBounds: { Width: 1024, Height: 1536 },
+    Hotkeys: [
+      {
+        HotkeyID: 'hk-glasses',
+        Name: '안경 착용',
+        Action: 'ToggleExpression',
+        File: 'exp/glasses.exp3.json',
+        Triggers: { Trigger1: 'Alt', Trigger2: 'G', ScreenButton: 1 },
+        FadeSecondsAmount: 0.4,
+        IsActive: true,
+      },
+      {
+        HotkeyID: 'hk-wave',
+        Name: '손 흔들기',
+        Action: 'TriggerAnimation',
+        File: 'motions/wave.motion3.json',
+        Triggers: { Trigger1: 'W' },
+        IsActive: true,
+      },
+    ],
+    ParameterSettings: [
+      {
+        Name: 'Head Turn',
+        Input: 'FaceAngleX',
+        OutputLive2D: 'ParamAngleX',
+        InputRangeLower: -30,
+        InputRangeUpper: 30,
+        OutputRangeLower: -30,
+        OutputRangeUpper: 30,
+        Smoothing: 12,
+      },
+    ],
+  };
+
+  const cdi3Json = {
+    Version: 3,
+    ParameterGroups: [
+      { Id: 'GroupFace', Name: '얼굴' },
+      { Id: 'GroupGimmick', Name: '소품' },
+    ],
+    Parameters: [
+      { Id: 'ParamAngleX', GroupId: 'GroupFace', Name: '고개 좌우' },
+      { Id: 'Param123', GroupId: 'GroupGimmick', Name: '고양이 귀 토글' },
+      { Id: 'Param124', GroupId: 'GroupGimmick', Name: '홍조 강도' },
+      { Id: 'ParamCoat', GroupId: 'GroupGimmick', Name: '외투 의상 전환' },
+    ],
+    Parts: [{ Id: 'PartAcc', Name: '장식' }],
+  };
+
+  const vtsMeta = parseVtubeJsonText(JSON.stringify(vtubeJson), {
+    vtubeJsonPath: 'arona/arona.vtube.json',
+    itemsPinnedPath: 'arona/arona.items_pinned_to_model.json',
+    pinnedItemsCount: 2,
+    resolveFilePath: (rel) => `arona/${rel}`,
+  });
+
+  assert.equal(vtsMeta.modelName, '아로나 VTS');
+  assert.equal(vtsMeta.hotkeys.length, 2);
+  assert.equal(vtsMeta.hotkeys[0].name, '안경 착용');
+  assert.deepEqual(vtsMeta.hotkeys[0].triggers, ['Alt', 'G', 'B1']);
+  assert.equal(vtsMeta.parameterMappings.length, 1);
+  assert.equal(vtsMeta.initialTransform?.x, 0.12);
+  assert.equal(vtsMeta.initialTransform?.y, -0.08);
+  assert.equal(vtsMeta.initialTransform?.scale, 1.2);
+  assert.deepEqual(vtsMeta.initialTransform?.bounds, { width: 1024, height: 1536 });
+  assert.equal(vtsMeta.pinnedItemsCount, 2);
+
+  const cdi3Meta = parseCdi3JsonText(JSON.stringify(cdi3Json), 'arona/arona.cdi3.json');
+  assert.equal(resolveCdi3ParameterLabel('Param123', cdi3Meta), '고양이 귀 토글');
+  assert.equal(resolveCdi3ParameterLabel('Param124', cdi3Meta), '홍조 강도');
+  assert.equal(resolveCdi3ParameterLabel('UnknownParam', cdi3Meta), 'UnknownParam');
+
+  const quickActions = buildAutoLive2dQuickActions({
+    vtsMeta,
+    cdi3Meta,
+    expressions: [{ name: 'glasses', file: 'arona/exp/glasses.exp3.json' }],
+    motionGroups: { Idle: ['arona/motions/idle.motion3.json'] },
+  });
+
+  const glassesBtn = quickActions.find((a) => a.label === '안경 착용');
+  const waveBtn = quickActions.find((a) => a.label === '손 흔들기');
+  const catEarBtn = quickActions.find((a) => a.parameterId === 'Param123');
+  const blushSlider = quickActions.find((a) => a.parameterId === 'Param124');
+  const coatBtn = quickActions.find((a) => a.parameterId === 'ParamCoat');
+
+  assert.equal(glassesBtn?.controlType, 'toggle');
+  assert.equal(glassesBtn?.expressionName, 'glasses');
+  assert.equal(waveBtn?.controlType, 'trigger');
+  assert.equal(catEarBtn?.label, '고양이 귀 토글');
+  assert.equal(catEarBtn?.controlType, 'toggle');
+  assert.equal(blushSlider?.label, '홍조 강도');
+  assert.equal(blushSlider?.controlType, 'slider');
+  assert.equal(coatBtn?.category, 'outfit');
+  // Standard face angle parameter must NOT clutter quick actions
+  assert.equal(quickActions.some((a) => a.parameterId === 'ParamAngleX'), false);
+});
+
+test('live2dPackParser: multi-model3.json discovery, UTF-8 path normalization (Korean/Japanese/spaces), and VTS sidecars', () => {
+  // Verify NFD -> NFC normalization and backslash / redundant slash cleanup
+  const nfdKorean = '모델 폴더\\아로나 의상/한글 파일.model3.json'.normalize('NFD');
+  const normalized = normalizeLive2dArchivePath(nfdKorean);
+  assert.equal(normalized, '모델 폴더/아로나 의상/한글 파일.model3.json'.normalize('NFC'));
+
+  const modelA = {
+    Version: 3,
+    FileReferences: {
+      Moc: '학생 아로나.moc3',
+      Textures: ['텍스처 폴더/메인 텍스처.png'],
+      DisplayInfo: '학생 아로나.cdi3.json',
+      Expressions: [{ Name: '미소', File: '표정/미소.exp3.json' }],
+    },
+    Groups: [
+      { Target: 'Parameter', Name: 'EyeBlink', Ids: ['ParamEyeLOpen', 'ParamEyeROpen'] },
+      { Target: 'Parameter', Name: 'LipSync', Ids: ['ParamMouthOpenY', 'ParamMouthForm'] },
+    ],
+    HitAreas: [
+      { Id: 'HitAreaHead', Name: '머리' },
+      { Id: 'HitAreaFace', Name: '얼굴' },
+      { Id: 'HitAreaAcc', Name: '리본 장식' },
+    ],
+  };
+
+  const modelB = {
+    Version: 3,
+    FileReferences: {
+      Moc: 'プラナ モデル.moc3',
+      Textures: ['textures/本体 00.png'],
+    },
+  };
+
+  const multiZip = zipSync({
+    '외부 래퍼/학생 아로나/학생 아로나.model3.json': utf8Bytes(JSON.stringify(modelA)),
+    '외부 래퍼/학생 아로나/학생 아로나.moc3': new Uint8Array([0x4d, 0x4f, 0x43, 0x33, 1, 2]),
+    '외부 래퍼/학생 아로나/텍스처 폴더/메인 텍스처.png': makeFakePngWithDimensions(1024, 1024),
+    '외부 래퍼/학생 아로나/표정/미소.exp3.json': utf8Bytes('{"Type":"Live2D Expression","Parameters":[]}'),
+    '외부 래퍼/학생 아로나/학생 아로나.vtube.json': utf8Bytes(JSON.stringify({ Name: '아로나 학생복', Hotkeys: [] })),
+    '외부 래퍼/학생 아로나/학생 아로나.cdi3.json': utf8Bytes(JSON.stringify({ Version: 3, Parameters: [{ Id: 'Param201', Name: '헤일로 빛남' }] })),
+    '외부 래퍼/학생 아로나/학생 아로나.items_pinned_to_model.json': utf8Bytes('[{"id":"pin1"}]'),
+    '외부 래퍼/プラナ 衣装/プラナ モデル.model3.json': utf8Bytes(JSON.stringify(modelB)),
+    '외부 래퍼/プラナ 衣装/プラナ モデル.moc3': new Uint8Array([0x4d, 0x4f, 0x43, 0x33, 3, 4]),
+    '외부 래퍼/プラナ 衣装/textures/本体 00.png': makeFakePngWithDimensions(1024, 1024),
+  });
+
+  const candidates = listLive2dModelCandidates(multiZip);
+  assert.equal(candidates.length, 2);
+  const aronaCand = candidates.find((c) => c.modelJsonPath.includes('학생 아로나'));
+  const planaCand = candidates.find((c) => c.modelJsonPath.includes('プラナ'));
+  assert.ok(aronaCand);
+  assert.ok(planaCand);
+  assert.equal(aronaCand.displayName, '아로나 학생복');
+  assert.equal(aronaCand.hasVtubeJson, true);
+  assert.equal(aronaCand.hasCdi3, true);
+
+  // Parse specifically selected model A
+  const parsedA = parseLive2dZipBytes(multiZip, { modelJsonPath: aronaCand.modelJsonPath });
+  assert.equal(parsedA.metadata.modelJsonPath, aronaCand.modelJsonPath);
+  assert.equal(parsedA.metadata.vtubeJsonPath, '외부 래퍼/학생 아로나/학생 아로나.vtube.json');
+  assert.equal(parsedA.metadata.cdi3Path, '외부 래퍼/학생 아로나/학생 아로나.cdi3.json');
+  assert.equal(parsedA.metadata.itemsPinnedPath, '외부 래퍼/학생 아로나/학생 아로나.items_pinned_to_model.json');
+  assert.deepEqual(parsedA.metadata.eyeBlinkParameterIds, ['ParamEyeLOpen', 'ParamEyeROpen']);
+  assert.deepEqual(parsedA.metadata.lipSyncParameterIds, ['ParamMouthOpenY', 'ParamMouthForm']);
+  assert.equal(parsedA.metadata.hitAreas?.length, 3);
+  assert.equal(parsedA.metadata.hitAreas?.[2].region, 'accessory');
+  assert.ok(parsedA.metadata.quickActions?.some((a) => a.parameterId === 'Param201' && a.label === '헤일로 빛남'));
+
+  // Parse specifically selected Japanese model B
+  const parsedB = parseLive2dZipBytes(multiZip, { modelJsonPath: planaCand.modelJsonPath });
+  assert.equal(parsedB.metadata.modelJsonPath, planaCand.modelJsonPath);
+  assert.equal(parsedB.metadata.moc3Path, '외부 래퍼/プラナ 衣装/プラナ モデル.moc3');
+  assert.deepEqual(parsedB.metadata.texturePaths, ['외부 래퍼/プラナ 衣装/textures/本体 00.png']);
+});
+
+test('avatarAdapter: HitAreas priority hit-testing and head/center/lower zone fallback', () => {
+  assert.equal(classifyLive2dHitAreaRegion('HitAreaHead', 'Head'), 'head');
+  assert.equal(classifyLive2dHitAreaRegion('HitAreaCheek', 'Face'), 'face');
+  assert.equal(classifyLive2dHitAreaRegion('HitAreaEyes', '눈'), 'eyes');
+  assert.equal(classifyLive2dHitAreaRegion('HitAreaMouth', '입'), 'mouth');
+  assert.equal(classifyLive2dHitAreaRegion('HitAreaBody', 'Body'), 'body');
+  assert.equal(classifyLive2dHitAreaRegion('HitAreaRibbon', '장식'), 'accessory');
+
+  // HitArea match takes precedence even if relativeY falls in lower zone
+  const hitPriority = resolveAvatarHitTarget({
+    hitAreaMatch: { id: 'HitAreaMouth', name: 'Mouth', region: 'mouth' },
+    relativeY: 0.85,
+  });
+  assert.equal(hitPriority.source, 'hit-area');
+  assert.equal(hitPriority.region, 'mouth');
+  assert.equal(hitPriority.hitAreaId, 'HitAreaMouth');
+
+  const hitGesture = evaluateAvatarGesture({
+    enabled: true,
+    gesture: 'single-tap',
+    relativeY: 0.85,
+    hitAreaMatch: { id: 'HitAreaAcc', name: 'Ribbon', region: 'accessory' },
+    nowMs: 10_000,
+    lastTouchAtMs: 0,
+  });
+  assert.equal(hitGesture.allowed, true);
+  assert.equal(hitGesture.reaction?.hitSource, 'hit-area');
+  assert.equal(hitGesture.reaction?.region, 'accessory');
+  assert.equal(hitGesture.reaction?.mood, 'happy');
+
+  // Without HitArea match, falls back cleanly to head / center / lower
+  const fbHead = resolveAvatarHitTarget({ hitAreaMatch: null, relativeY: 0.15 });
+  const fbCenter = resolveAvatarHitTarget({ hitAreaMatch: null, relativeY: 0.55 });
+  const fbLower = resolveAvatarHitTarget({ hitAreaMatch: null, relativeY: 0.88 });
+  assert.equal(fbHead.source, 'zone-fallback');
+  assert.equal(fbHead.fallbackZone, 'head');
+  assert.equal(fbCenter.fallbackZone, 'center');
+  assert.equal(fbLower.fallbackZone, 'lower');
+
+  const fbGesture = evaluateAvatarGesture({
+    enabled: true,
+    gesture: 'single-tap',
+    relativeY: 0.88,
+    hitAreaMatch: null,
+    nowMs: 20_000,
+    lastTouchAtMs: 0,
+  });
+  assert.equal(fbGesture.allowed, true);
+  assert.equal(fbGesture.reaction?.hitSource, 'zone-fallback');
+  assert.equal(fbGesture.reaction?.zone, 'lower');
+  assert.equal(fbGesture.reaction?.mood, 'surprised');
+});
+
+test('avatarAdapter: single-tap, double-tap, rapid-tap streak, long-press pet-drag branching and cooldown', () => {
+  // 1) Single tap triggers & starts cooldown
+  const t0 = 50_000;
+  const single = evaluateAvatarGesture({
+    enabled: true,
+    gesture: 'single-tap',
+    relativeY: 0.2,
+    nowMs: t0,
+    lastTouchAtMs: 0,
+    recentTapTimestamps: [],
+  });
+  assert.equal(single.allowed, true);
+  assert.equal(single.gesture, 'single-tap');
+  assert.equal(single.reaction?.mood, 'happy');
+
+  // Single tap within cooldown is blocked
+  const blocked = evaluateAvatarGesture({
+    enabled: true,
+    gesture: 'single-tap',
+    relativeY: 0.5,
+    nowMs: t0 + 300,
+    lastTouchAtMs: single.nextLastTouchAt,
+    recentTapTimestamps: single.nextTapTimestamps,
+  });
+  assert.equal(blocked.allowed, false);
+  assert.ok(blocked.remainingCooldownMs > 0);
+
+  // 2) Double tap triggers surprised reaction
+  const dbl = evaluateAvatarGesture({
+    enabled: true,
+    gesture: 'double-tap',
+    relativeY: 0.5,
+    nowMs: t0 + 1000,
+    lastTouchAtMs: single.nextLastTouchAt,
+    recentTapTimestamps: single.nextTapTimestamps,
+  });
+  assert.equal(dbl.allowed, true);
+  assert.equal(dbl.gesture, 'double-tap');
+  assert.equal(dbl.reaction?.mood, 'surprised');
+  assert.equal(dbl.reaction?.action, 'startle');
+
+  // 3) Rapid multi-tap streak (4+ taps in window) triggers pout/annoyed/flustered reaction
+  const streakBase = 80_000;
+  const rapid = evaluateAvatarGesture({
+    enabled: true,
+    gesture: 'single-tap',
+    relativeY: 0.5,
+    nowMs: streakBase + 900,
+    lastTouchAtMs: streakBase,
+    recentTapTimestamps: [streakBase, streakBase + 250, streakBase + 550],
+    reactionIndex: 0,
+  });
+  assert.equal(rapid.allowed, true);
+  assert.equal(rapid.gesture, 'rapid-tap');
+  assert.equal(rapid.reaction?.action, 'pout');
+  assert.equal(rapid.reaction?.mood, 'angry');
+  assert.deepEqual(rapid.nextTapTimestamps, []);
+
+  // 4) Long-press / drag petting triggers sustained happy/shy blush reaction
+  const petHead = evaluateAvatarGesture({
+    enabled: true,
+    gesture: 'pet-drag',
+    relativeY: 0.2,
+    hitAreaMatch: { id: 'HitAreaHead', name: 'Head', region: 'head' },
+    nowMs: 90_000,
+    lastTouchAtMs: 89_800,
+  });
+  assert.equal(petHead.allowed, true);
+  assert.equal(petHead.gesture, 'pet-drag');
+  assert.equal(petHead.reaction?.action, 'pet');
+  assert.equal(petHead.reaction?.mood, 'happy');
+
+  const petFace = evaluateAvatarGesture({
+    enabled: true,
+    gesture: 'pet-drag',
+    relativeY: 0.3,
+    hitAreaMatch: { id: 'HitAreaFace', name: 'Face', region: 'face' },
+    nowMs: 95_000,
+    lastTouchAtMs: 90_000,
+  });
+  assert.equal(petFace.reaction?.mood, 'shy');
+
+  // Viewer transform clamping check
+  assert.deepEqual(clampViewerTransform({ scale: 5, offsetX: -2, offsetY: 2 }), {
+    scale: 2.4,
+    offsetX: -0.8,
+    offsetY: 0.8,
+  });
+});
+
+test('dialogueEngine & textureOptimizer: intensity 0.0..1.0 clamping, auxiliary params, lighting tones, and 2048px texture guard', async () => {
+  // 1) Emotion intensity clamping
+  assert.equal(clampEmotionIntensity(-0.4), 0);
+  assert.equal(clampEmotionIntensity(0), 0);
+  assert.equal(clampEmotionIntensity(0.85), 0.85);
+  assert.equal(clampEmotionIntensity(2.5), 1);
+  assert.equal(clampEmotionIntensity('0.42'), 0.42);
+  assert.equal(clampEmotionIntensity(Number.NaN, 0.6), 0.6);
+
+  const highJson = parseCompanionResponse('{"mood":"happy","intensity":1.9,"text":"정말 신나요!"}');
+  assert.equal(highJson.mood, 'happy');
+  assert.equal(highJson.intensity, 1);
+
+  const lowJson = parseCompanionResponse('{"mood":"shy","intensity":-0.25,"text":"조금 부끄러워요."}');
+  assert.equal(lowJson.intensity, 0);
+
+  const tagIntensity = parseCompanionResponse('[mood:surprised] [intensity:0.82] 깜짝 놀랐어요!');
+  assert.equal(tagIntensity.mood, 'surprised');
+  assert.equal(tagIntensity.intensity, 0.82);
+
+  const shyParams = computeEmotionIntensityParams('shy', 0.8);
+  assert.ok(shyParams.ParamCheek > 0.5);
+  assert.ok(shyParams.ParamAngleZ > 0);
+  assert.deepEqual(computeEmotionIntensityParams('neutral', 0.8), {});
+
+  // 2) Stage time-of-day lighting tone resolution
+  assert.equal(resolveStageLightingTone('off', 'morning', 10), null);
+  assert.equal(resolveStageLightingTone('fixed', 'evening', 10), 'evening');
+  assert.equal(resolveStageLightingTone('auto', 'night', 9), 'morning');
+  assert.equal(resolveStageLightingTone('auto', 'morning', 18), 'evening');
+  assert.equal(resolveStageLightingTone('auto', 'morning', 23), 'night');
+
+  // 3) Texture optimization guard: detects 4096px / 8192px textures & >40MB packs and resizes <=2048px
+  const tex4k = makeFakePngWithDimensions(4096, 4096, 200);
+  const tex8k = makeFakePngWithDimensions(8192, 4096, 200);
+  const texSmall = makeFakePngWithDimensions(1024, 1024, 100);
+  assert.deepEqual(readImageDimensions(tex4k), { width: 4096, height: 4096, format: 'png' });
+  assert.deepEqual(readImageDimensions(tex8k), { width: 8192, height: 4096, format: 'png' });
+
+  const fileMap = new Map([
+    ['model/tex_00.png', tex4k],
+    ['model/tex_01.png', tex8k],
+    ['model/tex_small.png', texSmall],
+  ]);
+  const report = analyzeArchiveTextureOptimization(fileMap, AVATAR_PACK_OVERSIZE_BYTES + 1024, 2048);
+  assert.equal(report.needsOptimization, true);
+  assert.deepEqual(report.reasons, ['high-res', 'oversize']);
+  assert.equal(report.maxDetectedDimension, 8192);
+  assert.equal(report.oversizedTextures.length, 2);
+
+  // End-to-end ZIP repackaging with injected resize callback & .model3.json texture path rewrite
+  const rawModel3 = {
+    Version: 3,
+    FileReferences: {
+      Moc: 'hero.moc3',
+      Textures: ['textures/tex_00.png', 'textures/tex_01.png'],
+    },
+  };
+  const hiResZip = zipSync({
+    'hero/hero.model3.json': utf8Bytes(JSON.stringify(rawModel3)),
+    'hero/hero.moc3': new Uint8Array([0x4d, 0x4f, 0x43, 0x33, 1, 2]),
+    'hero/textures/tex_00.png': tex4k,
+    'hero/textures/tex_01.png': tex8k,
+  });
+
+  const optRes = await optimizeLive2dZipTextures(hiResZip, {
+    maxDimension: 4096, // must be strictly clamped to 2048 max guard!
+    format: 'image/webp',
+    resizeImageFn: async (input) => {
+      assert.ok(input.targetWidth <= 2048 && input.targetHeight <= 2048);
+      return {
+        bytes: makeFakePngWithDimensions(input.targetWidth, input.targetHeight, 10),
+        mimeType: 'image/webp',
+        width: input.targetWidth,
+        height: input.targetHeight,
+      };
+    },
+  });
+
+  assert.equal(optRes.maxDimensionApplied, 2048);
+  assert.equal(optRes.resizedCount, 2);
+  assert.equal(optRes.convertedCount, 2);
+  assert.equal(optRes.updatedPaths[0].width, 2048);
+  assert.equal(optRes.updatedPaths[0].height, 2048);
+  assert.equal(optRes.updatedPaths[1].width, 2048);
+  assert.equal(optRes.updatedPaths[1].height, 1024);
+
+  // Verify optimized archive parses cleanly with rewritten .webp texture references
+  const reparsed = parseLive2dZipBytes(optRes.zipBytes);
+  assert.deepEqual(reparsed.metadata.texturePaths, [
+    'hero/textures/tex_00.webp',
+    'hero/textures/tex_01.webp',
+  ]);
 });

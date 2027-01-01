@@ -1,10 +1,17 @@
-import type { AvatarPackRecord } from '../types/companion.ts';
 import type {
-  AvatarAdapter,
-  AvatarMountContext,
-  AvatarRuntimeStatus,
-  AvatarTouchZone,
-  TouchReactionMood,
+  AvatarHitRegion,
+  AvatarPackRecord,
+  AvatarViewerTransform,
+  MoodKey,
+} from '../types/companion.ts';
+import {
+  clampViewerTransform,
+  type AvatarAdapter,
+  type AvatarGestureKind,
+  type AvatarMountContext,
+  type AvatarRuntimeStatus,
+  type AvatarTouchZone,
+  type TouchReactionMood,
 } from './avatarAdapter.ts';
 
 const CROSSFADE_MS = 220;
@@ -20,6 +27,8 @@ export class StaticAvatarAdapter implements AvatarAdapter {
 
   private objectUrlByMood = new Map<string, string>();
   private currentMood = 'neutral';
+  private moodIntensity = 0.7;
+  private viewerTransform: AvatarViewerTransform = { scale: 1, offsetX: 0, offsetY: 0 };
   private isPaused = false;
   private isDocumentHidden = false;
   private speaking = false;
@@ -27,6 +36,8 @@ export class StaticAvatarAdapter implements AvatarAdapter {
   private smoothLipLevel = 0;
   private lookX = 0;
   private lookY = 0;
+  private pettingActive = false;
+  private pettingBlend = 0;
   private autoBlinkEnabled = true;
   private idleEyeEnabled = true;
 
@@ -36,7 +47,8 @@ export class StaticAvatarAdapter implements AvatarAdapter {
   private smoothLookY = 0;
   private interactionPulse: {
     zone: AvatarTouchZone;
-    mood: TouchReactionMood;
+    gesture: AvatarGestureKind;
+    mood: MoodKey;
     startedAt: number;
     durationMs: number;
   } | null = null;
@@ -57,6 +69,7 @@ export class StaticAvatarAdapter implements AvatarAdapter {
     this.container = container;
     this.autoBlinkEnabled = context.settings.autoBlink;
     this.idleEyeEnabled = context.settings.idleEyeMovement;
+    this.viewerTransform = clampViewerTransform(pack.viewerTransform);
 
     container.innerHTML = '';
 
@@ -146,7 +159,6 @@ export class StaticAvatarAdapter implements AvatarAdapter {
       currentLayer.src = url;
       currentLayer.style.opacity = '1';
       nextLayer.style.opacity = '0';
-      // Restore 220ms crossfade after initial frame
       requestAnimationFrame(() => {
         if (currentLayer) currentLayer.style.transition = `opacity ${CROSSFADE_MS}ms ease`;
       });
@@ -182,7 +194,6 @@ export class StaticAvatarAdapter implements AvatarAdapter {
       return;
     }
 
-    // Throttle static breathing transform to ~30fps to save power
     if (now - this.lastTickAt >= 32) {
       this.lastTickAt = now;
       const t = now * 0.001;
@@ -207,39 +218,55 @@ export class StaticAvatarAdapter implements AvatarAdapter {
       this.smoothLookX += (targetX - this.smoothLookX) * 0.14;
       this.smoothLookY += (targetY - this.smoothLookY) * 0.14;
 
+      const petTarget = this.pettingActive ? 1 : 0;
+      this.pettingBlend += (petTarget - this.pettingBlend) * 0.2;
+      const petTilt = Math.sin(t * 4.5) * 1.8 * this.pettingBlend;
+      const petSquashY = 1 - 0.014 * this.pettingBlend;
+
+      const intensityScale = 0.65 + this.moodIntensity * 0.55;
       let pulseX = 0;
       let pulseY = 0;
-      let pulseRotateDeg = 0;
+      let pulseRotateDeg = petTilt;
       let pulseScaleX = 1;
-      let pulseScaleY = 1;
+      let pulseScaleY = petSquashY;
+
       if (this.interactionPulse) {
         const elapsed = now - this.interactionPulse.startedAt;
         if (elapsed >= this.interactionPulse.durationMs) {
           this.interactionPulse = null;
         } else {
           const progress = Math.max(0, Math.min(1, elapsed / this.interactionPulse.durationMs));
-          const env = Math.sin(progress * Math.PI);
-          if (this.interactionPulse.zone === 'head') {
+          const env = Math.sin(progress * Math.PI) * intensityScale;
+          if (this.interactionPulse.gesture === 'double-tap') {
+            pulseY = -14 * env;
+            pulseScaleX = 1 + 0.02 * env;
+            pulseScaleY = 1 + 0.02 * env;
+          } else if (this.interactionPulse.gesture === 'rapid-tap') {
+            pulseX = Math.sin(progress * Math.PI * 5) * 7.5 * env;
+            pulseRotateDeg += Math.sin(progress * Math.PI * 5) * 2.6 * env;
+          } else if (this.interactionPulse.zone === 'head') {
             pulseY = 4.5 * env;
             pulseScaleX = 1 + 0.012 * env;
-            pulseScaleY = 1 - 0.018 * env;
-            pulseRotateDeg = Math.sin(progress * Math.PI * 2) * 1.5;
+            pulseScaleY *= 1 - 0.018 * env;
+            pulseRotateDeg += Math.sin(progress * Math.PI * 2) * 1.5;
           } else if (this.interactionPulse.zone === 'center') {
             pulseX = Math.sin(progress * Math.PI * 2) * 4.5;
-            pulseRotateDeg = Math.sin(progress * Math.PI * 2) * 1.8;
+            pulseRotateDeg += Math.sin(progress * Math.PI * 2) * 1.8;
             pulseScaleX = 1 + 0.012 * env;
-            pulseScaleY = 1 + 0.012 * env;
+            pulseScaleY *= 1 + 0.012 * env;
           } else {
             pulseY = -10.5 * env * (1 - progress * 0.35);
-            pulseRotateDeg = Math.sin(progress * Math.PI * 3) * 2.2;
+            pulseRotateDeg += Math.sin(progress * Math.PI * 3) * 2.2;
           }
         }
       }
 
-      const finalX = this.smoothLookX + pulseX;
-      const finalY = breathY + this.smoothLookY - speakBoost + pulseY;
-      const finalScaleX = breathScale * pulseScaleX * lipScaleX;
-      const finalScaleY = breathScale * pulseScaleY * lipScaleY;
+      const viewOffsetPxX = this.viewerTransform.offsetX * 180;
+      const viewOffsetPxY = this.viewerTransform.offsetY * 180;
+      const finalX = this.smoothLookX + pulseX + viewOffsetPxX;
+      const finalY = breathY + this.smoothLookY - speakBoost + pulseY + viewOffsetPxY;
+      const finalScaleX = breathScale * pulseScaleX * lipScaleX * this.viewerTransform.scale;
+      const finalScaleY = breathScale * pulseScaleY * lipScaleY * this.viewerTransform.scale;
       const transform = `translate3d(${finalX.toFixed(2)}px, ${finalY.toFixed(2)}px, 0) rotate(${pulseRotateDeg.toFixed(2)}deg) scale(${finalScaleX.toFixed(4)}, ${finalScaleY.toFixed(4)})`;
       const glowAlpha = (0.24 + this.smoothLipLevel * 0.18).toFixed(2);
       const glowBlur = (34 + this.smoothLipLevel * 10).toFixed(1);
@@ -268,6 +295,10 @@ export class StaticAvatarAdapter implements AvatarAdapter {
     this.applyMoodImage(this.currentMood, false);
   }
 
+  setMoodIntensity(intensity: number): void {
+    this.moodIntensity = Number.isFinite(intensity) ? Math.max(0, Math.min(1, intensity)) : 0.7;
+  }
+
   setSpeaking(active: boolean): void {
     this.speaking = active;
   }
@@ -289,12 +320,38 @@ export class StaticAvatarAdapter implements AvatarAdapter {
     this.idleEyeEnabled = enabled;
   }
 
+  setViewerTransform(transform: AvatarViewerTransform): void {
+    this.viewerTransform = clampViewerTransform(transform);
+  }
+
+  setPettingState(active: boolean, x = 0, y = 0): void {
+    this.pettingActive = active;
+    if (active) {
+      this.setLookAt(x, y);
+    }
+  }
+
   triggerInteractionPulse(zone: AvatarTouchZone, mood: TouchReactionMood): void {
     this.interactionPulse = {
       zone,
+      gesture: 'single-tap',
       mood,
       startedAt: performance.now(),
       durationMs: 680,
+    };
+  }
+
+  triggerGestureReaction(gesture: AvatarGestureKind, region: AvatarHitRegion, mood: MoodKey): void {
+    const zone: AvatarTouchZone =
+      region === 'head' || region === 'face' || region === 'eyes' || region === 'mouth'
+        ? 'head'
+        : 'center';
+    this.interactionPulse = {
+      zone,
+      gesture,
+      mood,
+      startedAt: performance.now(),
+      durationMs: gesture === 'rapid-tap' ? 840 : 680,
     };
   }
 
