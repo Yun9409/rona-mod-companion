@@ -1,4 +1,3 @@
-import { normalizeVtsInitialViewerTransform } from '../avatars/vtsPackParser.ts';
 import {
   AVATAR_PACK_OVERSIZE_BYTES,
   DEFAULT_STAGE_SETTINGS,
@@ -486,10 +485,6 @@ export class CompanionStorageService {
     }
 
     const totalBytes = archiveSaved.byteLength + (thumbnailByteLength ?? 0);
-    const vtsInit = input.live2dMeta.vtsMeta?.initialTransform;
-    const initialViewerTransform = vtsInit
-      ? normalizeVtsInitialViewerTransform(vtsInit)
-      : undefined;
     const initialGimmickLabels =
       input.live2dMeta.suggestedGimmickLabels &&
       Object.keys(input.live2dMeta.suggestedGimmickLabels).length > 0
@@ -512,7 +507,6 @@ export class CompanionStorageService {
       moodBindings: input.moodBindings,
       ...(input.live2dMeta.quickActions ? { live2dQuickActions: input.live2dMeta.quickActions } : {}),
       ...(initialGimmickLabels ? { gimmickDisplayLabels: initialGimmickLabels } : {}),
-      ...(initialViewerTransform ? { viewerTransform: initialViewerTransform } : {}),
       totalBytes,
       oversizeWarning: totalBytes > AVATAR_PACK_OVERSIZE_BYTES,
     };

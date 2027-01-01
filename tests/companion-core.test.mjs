@@ -108,7 +108,10 @@ import {
 } from '../src/services/desktopOverlayBridge.ts';
 import {
   findMatchingQuickActionForKeyEvent,
+  formatHotkeyDisplay,
+  formatHotkeyKeycaps,
   isEditableKeyboardTarget,
+  isRegisteredChordPrefixKey,
   matchesHotkeyBinding,
   parseHotkeyHint,
 } from '../src/services/hotkeyMatcher.ts';
@@ -576,7 +579,7 @@ test('manifest.json: enforces 6 minimal permissions and excludes models permissi
 
   assert.equal(manifest.schemaVersion, '1.0');
   assert.equal(manifest.id, 'rona-mod-companion');
-  assert.equal(manifest.version, '1.3.8');
+  assert.equal(manifest.version, '1.3.9');
   assert.equal(manifest.entry, 'index.html');
   assert.equal(manifest.mode, 'workspace-tile');
   assert.equal(manifest.repo, 'Yun9409/rona-mod-companion');
@@ -1196,20 +1199,29 @@ test('vtsPackParser: parses .vtube.json, .cdi3.json display names, and auto-extr
 
   const glassesBtn = quickActions.find((a) => a.label === '안경 착용');
   const waveBtn = quickActions.find((a) => a.label === '손 흔들기');
-  const catEarBtn = quickActions.find((a) => a.parameterId === 'Param123');
-  const blushSlider = quickActions.find((a) => a.parameterId === 'Param124');
-  const coatBtn = quickActions.find((a) => a.parameterId === 'ParamCoat');
 
   assert.equal(glassesBtn?.controlType, 'toggle');
   assert.equal(glassesBtn?.expressionName, 'glasses');
   assert.equal(waveBtn?.controlType, 'trigger');
+  // Models with formal .vtube.json hotkeys or .exp3.json expressions must NEVER leak raw cdi3 params
+  assert.equal(quickActions.some((a) => a.source === 'cdi3'), false);
+
+  // Pure .cdi3.json fallback model (no .vtube.json hotkeys and no .exp3.json expressions)
+  const cdiOnlyActions = buildAutoLive2dQuickActions({
+    cdi3Meta,
+    expressions: [],
+    motionGroups: {},
+  });
+  const catEarBtn = cdiOnlyActions.find((a) => a.parameterId === 'Param123');
+  const blushSlider = cdiOnlyActions.find((a) => a.parameterId === 'Param124');
+  const coatBtn = cdiOnlyActions.find((a) => a.parameterId === 'ParamCoat');
   assert.equal(catEarBtn?.label, '고양이 귀 토글');
   assert.equal(catEarBtn?.controlType, 'toggle');
   assert.equal(blushSlider?.label, '홍조 강도');
   assert.equal(blushSlider?.controlType, 'slider');
   assert.equal(coatBtn?.category, 'outfit');
   // Standard face angle parameter must NOT clutter quick actions
-  assert.equal(quickActions.some((a) => a.parameterId === 'ParamAngleX'), false);
+  assert.equal(cdiOnlyActions.some((a) => a.parameterId === 'ParamAngleX'), false);
 });
 
 test('live2dPackParser: multi-model3.json discovery, UTF-8 path normalization (Korean/Japanese/spaces), and VTS sidecars', () => {
@@ -1278,7 +1290,9 @@ test('live2dPackParser: multi-model3.json discovery, UTF-8 path normalization (K
   assert.deepEqual(parsedA.metadata.lipSyncParameterIds, ['ParamMouthOpenY', 'ParamMouthForm']);
   assert.equal(parsedA.metadata.hitAreas?.length, 3);
   assert.equal(parsedA.metadata.hitAreas?.[2].region, 'accessory');
-  assert.ok(parsedA.metadata.quickActions?.some((a) => a.parameterId === 'Param201' && a.label === '헤일로 빛남'));
+  assert.equal(parsedA.metadata.cdi3Meta?.parameterDisplayNames.Param201, '헤일로 빛남');
+  assert.ok(parsedA.metadata.quickActions?.some((a) => a.expressionName === '미소'));
+  assert.equal(parsedA.metadata.quickActions?.some((a) => a.source === 'cdi3'), false);
 
   // Parse specifically selected Japanese model B
   const parsedB = parseLive2dZipBytes(multiZip, { modelJsonPath: planaCand.modelJsonPath });
@@ -2117,11 +2131,11 @@ test('v1.3.3 regression 1: dua/dua/Dua.model3.json 7x8K texture rewrite, MAX_TEX
     downscaled: false,
   });
 
-  // 3) VTS initialTransform safe normalization keeps extreme .vtube.json offsets bounded
+  // 3) VTS initialTransform ignores corner x/y offsets and always centers at (0, 0)
   const safeInit = normalizeVtsInitialViewerTransform({ x: 0.8, y: -0.8, scale: 0.55 });
   assert.ok(safeInit.scale >= 0.82 && safeInit.scale <= 1.45);
-  assert.ok(Math.abs(safeInit.offsetX) <= 0.22);
-  assert.ok(Math.abs(safeInit.offsetY) <= 0.16);
+  assert.equal(safeInit.offsetX, 0);
+  assert.equal(safeInit.offsetY, 0);
 
   // 4) First-frame vertex bounding box off-screen / tiny-scale auto-recalibration
   const fakeDrawables = {
@@ -3890,7 +3904,7 @@ test('v1.3.8 regression 1: .physics3.json output param auto-exclusion and CJK/mu
   assert.equal(extracted.has('Param900'), true);
   assert.equal(extracted.has('ParamSwitchButPhysicsDriven'), true);
 
-  // Full ZIP parse end-to-end check with .physics3.json + .cdi3.json
+  // Full ZIP parse end-to-end check with .physics3.json + pure .cdi3.json fallback model (no .exp3.json / no .vtube.json hotkeys)
   const model3 = {
     Version: 3,
     FileReferences: {
@@ -3898,7 +3912,6 @@ test('v1.3.8 regression 1: .physics3.json output param auto-exclusion and CJK/mu
       Textures: ['tex/texture_00.png'],
       Physics: 'cat.physics3.json',
       DisplayInfo: 'cat.cdi3.json',
-      Expressions: [{ Name: '微笑', File: 'exp/smile.exp3.json' }],
     },
   };
   const cdi3 = {
@@ -3921,8 +3934,6 @@ test('v1.3.8 regression 1: .physics3.json output param auto-exclusion and CJK/mu
       { Id: 'Param110', Name: '瞳孔收缩' },
       { Id: 'Param111', Name: 'FloatingChainOffset' },
       { Id: 'Param112', Name: 'HairDeformDamp' },
-      // Unclassified raw Param123 when model already has .exp3.json -> MUST be excluded
-      { Id: 'Param113', Name: '内部辅助控制1' },
       // Legitimate explicit switches & watermark (even if name contains base/chain) -> MUST be kept!
       { Id: 'Param201', Name: '水印关闭' },
       { Id: 'Param202', Name: '底座隐藏' },
@@ -3937,13 +3948,11 @@ test('v1.3.8 regression 1: .physics3.json output param auto-exclusion and CJK/mu
     'cat/tex/texture_00.png': new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
     'cat/cat.physics3.json': utf8Bytes(JSON.stringify(physicsJson)),
     'cat/cat.cdi3.json': utf8Bytes(JSON.stringify(cdi3)),
-    'cat/exp/smile.exp3.json': utf8Bytes('{"Type":"Live2D Expression","Parameters":[]}'),
   });
 
   const parsed = parseLive2dZipBytes(zipBytes);
   const actions = parsed.metadata.quickActions ?? [];
   const paramIds = new Set(actions.map((a) => a.parameterId).filter(Boolean));
-  const labels = new Set(actions.map((a) => a.label));
 
   // Excluded physics outputs & noise params
   for (const excludedId of [
@@ -3962,13 +3971,11 @@ test('v1.3.8 regression 1: .physics3.json output param auto-exclusion and CJK/mu
     'Param110',
     'Param111',
     'Param112',
-    'Param113',
   ]) {
     assert.equal(paramIds.has(excludedId), false, `${excludedId} must be excluded from quickActions`);
   }
 
-  // Protected legitimate switches & formal expression preserved
-  assert.equal(labels.has('微笑'), true);
+  // Protected legitimate switches & watermark preserved in pure cdi3 fallback
   assert.equal(paramIds.has('Param201'), true, '水印关闭 must be kept');
   assert.equal(paramIds.has('Param202'), true, '底座隐藏 explicit switch must not be false-filtered by 底座');
   assert.equal(paramIds.has('Param203'), true, 'Watermark Base Toggle must not be false-filtered by base');
@@ -4044,8 +4051,9 @@ test('v1.3.8 regression 2: vtube > exp3 > motion > cdi3 priority, no 64-item tru
   assert.equal(coat?.expressionName, '外套关闭');
   assert.equal(wave?.source, 'expression');
   assert.equal(wave?.motionGroup, 'WaveHand');
-  assert.equal(glasses?.source, 'cdi3');
-  assert.equal(glasses?.parameterId, 'ParamExtraToggle');
+  // Raw cdi3 parameters must NOT leak into models that already have formal hotkeys/expressions
+  assert.equal(glasses, undefined);
+  assert.equal(priorityActions.some((a) => a.source === 'cdi3'), false);
 
   // 2) 85 real expressions/gimmicks + 水印关闭 -> ZERO 64-item truncation, watermark preserved & surfaced at top
   const manyExpressions = Array.from({ length: 85 }, (_, i) => ({
@@ -4062,7 +4070,7 @@ test('v1.3.8 regression 2: vtube > exp3 > motion > cdi3 priority, no 64-item tru
   assert.equal(manyActions[0].label, '水印关闭', 'Watermark switch must be surfaced first for easy discovery');
   assert.equal(manyActions.some((a) => a.label === 'Gimmick 85'), true);
 
-  // 3) Extreme overflow (> 256 items): watermark + vtube + exp3 + motion preserved before filling remaining slots with cdi3
+  // 3) Extreme overflow (> 256 items): watermark + vtube + exp3 preserved within 256 cap
   const overflowHotkeys = Array.from({ length: 10 }, (_, i) => ({
     id: `hk-ov-${i + 1}`,
     name: `Hotkey_${i + 1}`,
@@ -4070,25 +4078,20 @@ test('v1.3.8 regression 2: vtube > exp3 > motion > cdi3 priority, no 64-item tru
     file: `hk_${i + 1}.exp3.json`,
     triggers: ['Ctrl', `F${(i % 12) + 1}`],
   }));
-  const overflowExprs = Array.from({ length: 90 }, (_, i) => ({
-    name: `Expr_${i + 1}`,
-    file: `Expr_${i + 1}.exp3.json`,
-  }));
+  const overflowExprs = [
+    ...Array.from({ length: 260 }, (_, i) => ({
+      name: `Expr_${i + 1}`,
+      file: `Expr_${i + 1}.exp3.json`,
+    })),
+    { name: '水印关闭', file: '水印关闭.exp3.json' },
+  ];
   const overflowMotions = Object.fromEntries(
     Array.from({ length: 10 }, (_, i) => [`Motion_${i + 1}`, [`Motion_${i + 1}.motion3.json`]])
   );
-  const overflowCdiParams = [
-    ...Array.from({ length: 190 }, (_, i) => ({
-      Id: `ParamToggle${i + 1}`,
-      Name: `饰品开关${i + 1}`,
-    })),
-    { Id: 'ParamWatermark999', Name: '水印关闭' },
-  ];
   const overflowActions = buildAutoLive2dQuickActions({
     vtsMeta: { hotkeys: overflowHotkeys, parameterMappings: [] },
     expressions: overflowExprs,
     motionGroups: overflowMotions,
-    cdi3Meta: parseCdi3JsonText(JSON.stringify({ Version: 3, Parameters: overflowCdiParams })),
   });
   assert.equal(overflowActions.length, 256);
   assert.equal(overflowActions[0].label, '水印关闭', 'Watermark switch must survive >256 overflow cap');
@@ -4099,13 +4102,8 @@ test('v1.3.8 regression 2: vtube > exp3 > motion > cdi3 priority, no 64-item tru
   );
   assert.equal(
     overflowActions.filter((a) => a.source === 'expression' && a.expressionName).length,
-    90,
-    'All formal .exp3.json expressions must be preserved under 256 cap'
-  );
-  assert.equal(
-    overflowActions.filter((a) => a.source === 'expression' && a.motionGroup).length,
-    10,
-    'All non-idle motion groups must be preserved under 256 cap'
+    246,
+    'Remaining slots up to 256 must be filled with formal .exp3.json expressions'
   );
 });
 
@@ -4277,4 +4275,373 @@ test('v1.3.8 regression 3: focus-scoped PC keyboard shortcut matcher (Ctrl+0 / L
   assert.ok(stageSrc.includes('outline-none'), 'StageCanvas container must suppress ugly focus outline');
   assert.ok(stageSrc.includes("e.key === 'Escape'"), 'StageCanvas must release focus on Escape');
   assert.ok(stageSrc.includes('findMatchingQuickActionForKeyEvent'), 'StageCanvas must use focus-scoped hotkey matcher');
+});
+
+test('v1.3.9 regression 1: zero raw cdi3 leakage on vtube/exp3 models, pure cdi3 fallback preserved, watermark top priority', () => {
+  const cdi3Meta = parseCdi3JsonText(
+    JSON.stringify({
+      Version: 3,
+      Parameters: [
+        { Id: 'ParamPhysOut', Name: '物理输出耳' },
+        { Id: 'ParamNoise', Name: '裙链左1' },
+        { Id: 'ParamSwitch1', Name: '外套开关' },
+        { Id: 'ParamWatermark', Name: '水印关闭' },
+        { Id: 'ParamCustom1', Name: '自定义动作' },
+      ],
+    })
+  );
+  const physicsOutputs = new Set(['ParamPhysOut']);
+
+  // 1) Model with .vtube.json hotkeys -> ZERO cdi3 params leaked
+  const withVtube = buildAutoLive2dQuickActions({
+    vtsMeta: {
+      hotkeys: [
+        { id: 'hk-1', name: '哭泣', action: 'ToggleExpression', file: 'cry.exp3.json', triggers: ['F6'] },
+        { id: 'hk-wm', name: '水印关闭Watermark close', action: 'ToggleExpression', file: 'wm.exp3.json', triggers: ['F1'] },
+      ],
+      parameterMappings: [],
+    },
+    cdi3Meta,
+    expressions: [],
+    motionGroups: {},
+    physicsOutputParamIds: physicsOutputs,
+  });
+  assert.equal(withVtube.length, 2);
+  assert.equal(withVtube.some((a) => a.source === 'cdi3'), false);
+  assert.equal(withVtube[0].label, '水印关闭Watermark close');
+
+  // 2) Model with .exp3.json expressions only -> ZERO cdi3 params leaked
+  const withExp3 = buildAutoLive2dQuickActions({
+    cdi3Meta,
+    expressions: [
+      { name: '脸红', file: '脸红.exp3.json' },
+      { name: '水印关闭', file: '水印关闭.exp3.json' },
+    ],
+    motionGroups: {},
+    physicsOutputParamIds: physicsOutputs,
+  });
+  assert.equal(withExp3.length, 2);
+  assert.equal(withExp3.some((a) => a.source === 'cdi3'), false);
+  assert.equal(withExp3[0].label, '水印关闭');
+
+  // 3) Pure .cdi3.json model (no vtube hotkeys & no exp3) -> fallback active with physics/noise exclusion & watermark first
+  const pureCdi3 = buildAutoLive2dQuickActions({
+    cdi3Meta,
+    expressions: [],
+    motionGroups: {},
+    physicsOutputParamIds: physicsOutputs,
+  });
+  assert.deepEqual(
+    pureCdi3.map((a) => a.parameterId),
+    ['ParamWatermark', 'ParamSwitch1']
+  );
+  assert.equal(pureCdi3.every((a) => a.source === 'cdi3'), true);
+});
+
+test('v1.3.9 regression 2: VTS 2-key chords (Tab+N8, Tab+N0, Tab+D, Tab+A, Tab+N7), LeftControl+N0, chord prefix Tab guard, and human-friendly keycap formatting', () => {
+  const quickActions = [
+    {
+      id: 'act-wm',
+      label: '워터마크 끄기',
+      category: 'expression',
+      controlType: 'toggle',
+      source: 'vtube',
+      expressionName: 'N0',
+      hotkeyHint: 'LeftControl+N0',
+    },
+    {
+      id: 'act-tab-n8',
+      label: '바보털 끄기',
+      category: 'expression',
+      controlType: 'toggle',
+      source: 'vtube',
+      expressionName: '呆毛关闭',
+      hotkeyHint: 'Tab+N8',
+    },
+    {
+      id: 'act-tab-n0',
+      label: '고양이 입',
+      category: 'expression',
+      controlType: 'toggle',
+      source: 'vtube',
+      expressionName: '猫猫嘴',
+      hotkeyHint: 'Tab+N0',
+    },
+    {
+      id: 'act-tab-d',
+      label: '특수 의상 끄기',
+      category: 'outfit',
+      controlType: 'toggle',
+      source: 'vtube',
+      expressionName: '束缚衣关闭',
+      hotkeyHint: 'Tab+D',
+    },
+    {
+      id: 'act-tab-a',
+      label: '면봉 들기',
+      category: 'prop',
+      controlType: 'toggle',
+      source: 'vtube',
+      expressionName: '手势-棉花棒',
+      hotkeyHint: 'Tab+A',
+    },
+    {
+      id: 'act-tab-n7',
+      label: '잔머리 끄기',
+      category: 'outfit',
+      controlType: 'toggle',
+      source: 'vtube',
+      expressionName: '碎发关闭',
+      hotkeyHint: 'Tab+N7',
+    },
+    {
+      id: 'act-single-d',
+      label: 'D 키 반응',
+      category: 'expression',
+      controlType: 'toggle',
+      source: 'vtube',
+      expressionName: '按键D',
+      hotkeyHint: 'D',
+    },
+  ];
+
+  // 1) Parse VTS 2-key non-modifier chords cleanly
+  const tabN8 = parseHotkeyHint('Tab+N8');
+  assert.ok(tabN8);
+  assert.equal(tabN8.keyTokens.length, 2);
+  assert.deepEqual(tabN8.keyTokens[0].codes, ['Tab']);
+  assert.deepEqual(tabN8.keyTokens[1].codes, ['Digit8', 'Numpad8']);
+
+  // 2) Match Tab+N8 (both Digit8 and Numpad8), Tab+N0, Tab+D (beating bare D), Tab+A, Tab+N7
+  const pressedTab = new Set(['Tab']);
+  assert.equal(
+    findMatchingQuickActionForKeyEvent({
+      stageFocused: true,
+      quickActions,
+      event: { code: 'Digit8', key: '8' },
+      pressedCodes: pressedTab,
+    })?.id,
+    'act-tab-n8'
+  );
+  assert.equal(
+    findMatchingQuickActionForKeyEvent({
+      stageFocused: true,
+      quickActions,
+      event: { code: 'Numpad8', key: '8' },
+      pressedCodes: pressedTab,
+    })?.id,
+    'act-tab-n8'
+  );
+  assert.equal(
+    findMatchingQuickActionForKeyEvent({
+      stageFocused: true,
+      quickActions,
+      event: { code: 'Numpad0', key: '0' },
+      pressedCodes: pressedTab,
+    })?.id,
+    'act-tab-n0'
+  );
+  assert.equal(
+    findMatchingQuickActionForKeyEvent({
+      stageFocused: true,
+      quickActions,
+      event: { code: 'KeyD', key: 'd' },
+      pressedCodes: pressedTab,
+    })?.id,
+    'act-tab-d'
+  );
+  assert.equal(
+    findMatchingQuickActionForKeyEvent({
+      stageFocused: true,
+      quickActions,
+      event: { code: 'KeyA', key: 'a' },
+      pressedCodes: pressedTab,
+    })?.id,
+    'act-tab-a'
+  );
+  assert.equal(
+    findMatchingQuickActionForKeyEvent({
+      stageFocused: true,
+      quickActions,
+      event: { code: 'Digit7', key: '7' },
+      pressedCodes: pressedTab,
+    })?.id,
+    'act-tab-n7'
+  );
+
+  // Bare D triggers only when Tab is NOT held
+  assert.equal(
+    findMatchingQuickActionForKeyEvent({
+      stageFocused: true,
+      quickActions,
+      event: { code: 'KeyD', key: 'd' },
+      pressedCodes: new Set(['KeyD']),
+    })?.id,
+    'act-single-d'
+  );
+
+  // LeftControl+N0 matches Digit0 and Numpad0 even when ControlLeft is in pressedCodes
+  assert.equal(
+    findMatchingQuickActionForKeyEvent({
+      stageFocused: true,
+      quickActions,
+      event: { ctrlKey: true, code: 'Digit0', key: '0' },
+      pressedCodes: new Set(['ControlLeft', 'Digit0']),
+    })?.id,
+    'act-wm'
+  );
+  assert.equal(
+    findMatchingQuickActionForKeyEvent({
+      stageFocused: true,
+      quickActions,
+      event: { ctrlKey: true, code: 'Numpad0', key: '0' },
+      pressedCodes: new Set(['ControlLeft', 'Numpad0']),
+    })?.id,
+    'act-wm'
+  );
+
+  // Tab chord prefix guard detects Tab on chord models (including repeat) and ignores Shift+Tab / non-chord models
+  assert.equal(
+    isRegisteredChordPrefixKey({
+      stageFocused: true,
+      quickActions,
+      event: { code: 'Tab', key: 'Tab', repeat: false },
+    }),
+    true
+  );
+  assert.equal(
+    isRegisteredChordPrefixKey({
+      stageFocused: true,
+      quickActions,
+      event: { code: 'Tab', key: 'Tab', repeat: true },
+    }),
+    true
+  );
+  assert.equal(
+    isRegisteredChordPrefixKey({
+      stageFocused: true,
+      quickActions,
+      event: { code: 'Tab', key: 'Tab', shiftKey: true },
+    }),
+    false
+  );
+  assert.equal(
+    isRegisteredChordPrefixKey({
+      stageFocused: true,
+      quickActions: [quickActions[0]],
+      event: { code: 'Tab', key: 'Tab' },
+    }),
+    false
+  );
+
+  // 3) Human-friendly keycap display conversion
+  assert.equal(formatHotkeyDisplay('LeftControl+N0'), 'Ctrl + 0');
+  assert.equal(formatHotkeyDisplay('RightControl+N9'), 'Ctrl + 9');
+  assert.equal(formatHotkeyDisplay('LeftAlt+RightShift+H'), 'Alt + Shift + H');
+  assert.equal(formatHotkeyDisplay('RightAlt+LeftShift+Numpad5'), 'Alt + Shift + Num 5');
+  assert.equal(formatHotkeyDisplay('Numpad0'), 'Num 0');
+  assert.equal(formatHotkeyDisplay('Numpad9'), 'Num 9');
+  assert.equal(formatHotkeyDisplay('Tab+N8'), 'Tab + 8');
+  assert.equal(formatHotkeyDisplay('Tab+D'), 'Tab + D');
+  assert.deepEqual(formatHotkeyKeycaps('LeftControl+N0'), ['Ctrl', '0']);
+  assert.deepEqual(formatHotkeyKeycaps('Tab+N8'), ['Tab', '8']);
+  assert.deepEqual(formatHotkeyKeycaps('LeftMouseButton'), []);
+  assert.equal(formatHotkeyDisplay('LeftMouseButton'), '');
+});
+
+test('v1.3.9 regression 3: ignores SavedModelPosition corner offsets (x: -0.8, y: -0.8) on initial load while preserving user-saved viewerTransform', async () => {
+  // 1) normalizeVtsInitialViewerTransform always ignores x/y corner offsets
+  const centered = normalizeVtsInitialViewerTransform({ x: -0.8, y: -0.8, scale: 1 });
+  assert.deepEqual(centered, { scale: 1, offsetX: 0, offsetY: 0 });
+
+  // 2) Creating a Live2D pack with Dua-style corner SavedModelPosition does NOT persist corner offset into viewerTransform
+  const driver = createMemoryStorageDriver();
+  const storage = new CompanionStorageService(driver);
+  const duaCornerZip = zipSync({
+    'dua/Dua.model3.json': utf8Bytes(
+      JSON.stringify({
+        Version: 3,
+        FileReferences: { Moc: 'Dua.moc3', Textures: ['tex.png'] },
+      })
+    ),
+    'dua/Dua.moc3': new Uint8Array([0x4d, 0x4f, 0x43, 0x33, 1, 2]),
+    'dua/tex.png': new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    'dua/Dua.vtube.json': utf8Bytes(
+      JSON.stringify({
+        Name: 'Dua',
+        SavedModelPosition: {
+          Position: { x: -11.34, y: -2.96, z: 0 },
+          Scale: { x: 1, y: 1, z: 1 },
+        },
+        Hotkeys: [],
+      })
+    ),
+  });
+  const parsed = parseLive2dZipBytes(duaCornerZip);
+  assert.equal(parsed.metadata.vtsMeta?.initialTransform?.x, -0.8);
+  assert.equal(parsed.metadata.vtsMeta?.initialTransform?.y, -0.8);
+
+  const createdPack = await storage.createLive2dAvatarPack({
+    name: 'Dua',
+    zipBytes: duaCornerZip,
+    archiveFileName: 'dua.zip',
+    live2dMeta: parsed.metadata,
+    moodBindings: parsed.suggestedMoodBindings,
+  });
+  assert.equal(
+    createdPack.viewerTransform,
+    undefined,
+    'Initial import must not bake SavedModelPosition corner offsets into viewerTransform'
+  );
+
+  // 3) User drag/zoom saved into viewerTransform is preserved and restored intact
+  const userCustomTransform = { scale: 1.35, offsetX: 0.14, offsetY: -0.09 };
+  const updated = await storage.updateAvatarPackMeta(createdPack.id, {
+    viewerTransform: userCustomTransform,
+  });
+  assert.deepEqual(updated?.viewerTransform, userCustomTransform);
+  const reloaded = await storage.getAvatarPack(createdPack.id);
+  assert.deepEqual(reloaded?.viewerTransform, userCustomTransform);
+
+  // 4) Projection with default centered transform maps centered canvas origin cleanly to offsetX === 0
+  const centeredProj = computeLive2dProjection({
+    canvasInfo: { CanvasWidth: 2000, CanvasHeight: 2000, CanvasOriginX: 1000, CanvasOriginY: 1000, PixelsPerUnit: 1000 },
+    viewportWidth: 412,
+    viewportHeight: 800,
+    viewerTransform: { scale: 1, offsetX: 0, offsetY: 0 },
+  });
+  assert.equal(centeredProj.offsetX, 0);
+});
+
+test('v1.3.9 regression 4: real model zip verification (A.雪芽2.0.zip & Dua\\dua.zip) when present locally', () => {
+  const xueyaPath = path.resolve(rootDir, '..', '_model_inspect', 'A.雪芽2.0.zip');
+  const duaPath = path.resolve(rootDir, '..', '_model_inspect', 'Dua', 'dua.zip');
+
+  if (fs.existsSync(xueyaPath)) {
+    const parsed = parseLive2dZipBytes(new Uint8Array(fs.readFileSync(xueyaPath)));
+    const actions = parsed.metadata.quickActions ?? [];
+    assert.equal(actions.some((a) => a.source === 'cdi3'), false, 'A.雪芽2.0.zip must have 0 cdi3 items');
+    assert.equal(actions.length, 34, 'A.雪芽2.0.zip must produce 34 working quick actions');
+    assert.match(actions[0].label, /水印|watermark|워터마크/i, 'Watermark switch must be surfaced first');
+    const tabN8 = actions.find((a) => a.hotkeyHint === 'Tab+N8');
+    assert.ok(tabN8, 'A.雪芽2.0.zip must retain Tab+N8 hotkey');
+    assert.equal(formatHotkeyDisplay(tabN8.hotkeyHint), 'Tab + 8');
+  }
+
+  if (fs.existsSync(duaPath)) {
+    const parsed = parseLive2dZipBytes(new Uint8Array(fs.readFileSync(duaPath)));
+    const actions = parsed.metadata.quickActions ?? [];
+    assert.equal(actions.some((a) => a.source === 'cdi3'), false, 'Dua/dua.zip must have 0 cdi3 items');
+    assert.ok(
+      actions.length >= 46 && actions.length <= 48,
+      `Dua/dua.zip should have ~46-48 formal actions (got ${actions.length})`
+    );
+    const leftCtrlN0 = actions.find((a) => a.hotkeyHint === 'LeftControl+N0');
+    assert.ok(leftCtrlN0, 'Dua/dua.zip must retain LeftControl+N0 hotkey');
+    assert.equal(formatHotkeyDisplay(leftCtrlN0.hotkeyHint), 'Ctrl + 0');
+    assert.deepEqual(
+      normalizeVtsInitialViewerTransform(parsed.metadata.vtsMeta?.initialTransform),
+      { scale: 1, offsetX: 0, offsetY: 0 }
+    );
+  }
 });

@@ -5,6 +5,7 @@ import {
   FileAudio,
   Footprints,
   ImagePlus,
+  Keyboard,
   Lock,
   Maximize2,
   MessageCircleHeart,
@@ -29,12 +30,15 @@ import {
   type AvatarTouchReaction,
 } from '../avatars/avatarAdapter.ts';
 import { createAvatarAdapter } from '../avatars/avatarFactory.ts';
-import { normalizeVtsInitialViewerTransform } from '../avatars/vtsPackParser.ts';
 import { getCompanionStorage } from '../services/companionStorage.ts';
 import { resolveGimmickDisplayLabel } from '../services/gimmickLabelService.ts';
 import {
   findMatchingQuickActionForKeyEvent,
+  formatHotkeyDisplay,
+  formatHotkeyKeycaps,
+  getNormalizedKeyboardEventCode,
   isEditableKeyboardTarget,
+  isRegisteredChordPrefixKey,
 } from '../services/hotkeyMatcher.ts';
 import {
   SILENT_LIP_SYNC_FRAME,
@@ -94,11 +98,7 @@ export interface StageCanvasProps {
 const LONG_PRESS_PET_MS = 380;
 const DOUBLE_TAP_WINDOW_MS = 320;
 
-function getDefaultTransformForPack(pack: AvatarPackRecord | null): AvatarViewerTransform {
-  const vtsInit = pack?.live2dMeta?.vtsMeta?.initialTransform;
-  if (vtsInit) {
-    return clampViewerTransform(normalizeVtsInitialViewerTransform(vtsInit));
-  }
+function getDefaultTransformForPack(_pack: AvatarPackRecord | null): AvatarViewerTransform {
   return { ...DEFAULT_AVATAR_VIEWER_TRANSFORM };
 }
 
@@ -146,6 +146,9 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
   const avatarMountRef = useRef<HTMLDivElement | null>(null);
   const topBubbleOverlayRef = useRef<HTMLDivElement | null>(null);
   const stageAudioInputRef = useRef<HTMLInputElement | null>(null);
+  const shortcutHelpPopoverRef = useRef<HTMLDivElement | null>(null);
+  const shortcutHelpToggleRef = useRef<HTMLButtonElement | null>(null);
+  const pressedKeyCodesRef = useRef<Set<string>>(new Set());
   const adapterRef = useRef<AvatarAdapter | null>(null);
   const avatarPackRef = useRef<AvatarPackRecord | null>(avatarPack);
   avatarPackRef.current = avatarPack;
@@ -211,6 +214,7 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
   const [panMode, setPanMode] = useState(false);
   const [stageKeyboardFocused, setStageKeyboardFocused] = useState(false);
   const [quickActionsOpen, setQuickActionsOpen] = useState(false);
+  const [shortcutHelpOpen, setShortcutHelpOpen] = useState(false);
   const [quickActionFilter, setQuickActionFilter] = useState<'all' | 'expression' | 'prop' | 'motion'>('all');
   const [quickActionQuery, setQuickActionQuery] = useState('');
   const [activeQuickToggles, setActiveQuickToggles] = useState<Record<string, boolean>>({});
@@ -227,6 +231,26 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
     if (!avatarPack || avatarPack.avatarType !== 'live2d') return [];
     return avatarPack.live2dQuickActions ?? avatarPack.live2dMeta?.quickActions ?? [];
   }, [avatarPack]);
+
+  const keyboardShortcutActions = useMemo(() => {
+    return quickActions
+      .map((action) => {
+        if (!action.hotkeyHint) return null;
+        const keycaps = formatHotkeyKeycaps(action.hotkeyHint);
+        if (keycaps.length === 0) return null;
+        return {
+          action,
+          keycaps,
+          displayHint: keycaps.join(' + '),
+        };
+      })
+      .filter(
+        (
+          item
+        ): item is { action: Live2dQuickAction; keycaps: string[]; displayHint: string } =>
+          item !== null
+      );
+  }, [quickActions]);
 
   const activeLightingTone = useMemo(
     () =>
@@ -255,12 +279,21 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
     viewerTransformRef.current = initial;
     setPanMode(false);
     setQuickActionsOpen(false);
+    setShortcutHelpOpen(false);
     setQuickActionFilter('all');
     setQuickActionQuery('');
     setActiveQuickToggles({});
     setQuickSliderValues({});
+    pressedKeyCodesRef.current.clear();
     recentTapTimestampsRef.current = [];
   }, [avatarPack?.id]);
+
+  // Close shortcut help popover when entering overlay or compact mode or when no shortcuts exist
+  useEffect(() => {
+    if (overlayMode || compactMode || keyboardShortcutActions.length === 0) {
+      setShortcutHelpOpen(false);
+    }
+  }, [overlayMode, compactMode, keyboardShortcutActions.length]);
 
   const activeSegment = dialogueQueue[queueIndex] ?? '';
   const activeTextSource = touchReaction ? touchReaction.line : activeSegment;
@@ -1276,28 +1309,200 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
     [onUserInteraction]
   );
 
-  // Deactivate stage keyboard shortcuts whenever user clicks outside the stage or switches windows
+  // Deactivate stage keyboard shortcuts whenever user clicks outside the stage, focuses an input, or blurs window
   useEffect(() => {
     if (!stageKeyboardFocused) return;
     const handleDocumentPointerDown = (ev: PointerEvent) => {
       const target = ev.target as Node | null;
-      if (!target || !stageContainerRef.current?.contains(target)) {
+      if (
+        !target ||
+        !stageContainerRef.current?.contains(target) ||
+        isEditableKeyboardTarget(target as EventTarget)
+      ) {
         setStageKeyboardFocused(false);
+        pressedKeyCodesRef.current.clear();
         if (stageContainerRef.current && document.activeElement === stageContainerRef.current) {
           stageContainerRef.current.blur();
         }
       }
     };
+    const handleDocumentFocusIn = (ev: FocusEvent) => {
+      const target = ev.target as Node | null;
+      if (
+        !target ||
+        !stageContainerRef.current?.contains(target) ||
+        isEditableKeyboardTarget(target as EventTarget)
+      ) {
+        setStageKeyboardFocused(false);
+        pressedKeyCodesRef.current.clear();
+      }
+    };
     const handleWindowBlur = () => {
       setStageKeyboardFocused(false);
+      pressedKeyCodesRef.current.clear();
     };
     document.addEventListener('pointerdown', handleDocumentPointerDown, true);
+    document.addEventListener('focusin', handleDocumentFocusIn, true);
     window.addEventListener('blur', handleWindowBlur);
     return () => {
       document.removeEventListener('pointerdown', handleDocumentPointerDown, true);
+      document.removeEventListener('focusin', handleDocumentFocusIn, true);
       window.removeEventListener('blur', handleWindowBlur);
     };
   }, [stageKeyboardFocused]);
+
+  // Close shortcut help popover on outside click
+  useEffect(() => {
+    if (!shortcutHelpOpen) return;
+    const handleOutsidePopoverPointerDown = (ev: PointerEvent) => {
+      const target = ev.target as Node | null;
+      if (
+        !target ||
+        (!shortcutHelpPopoverRef.current?.contains(target) &&
+          !shortcutHelpToggleRef.current?.contains(target))
+      ) {
+        setShortcutHelpOpen(false);
+      }
+    };
+    document.addEventListener('pointerdown', handleOutsidePopoverPointerDown, true);
+    return () => {
+      document.removeEventListener('pointerdown', handleOutsidePopoverPointerDown, true);
+    };
+  }, [shortcutHelpOpen]);
+
+  // Window capture keyboard listener: supports modifier combos, VTS 2-key chords (Tab+N8, Tab+D), '?' help toggle, and Escape release
+  useEffect(() => {
+    const handleWindowKeyDown = (e: KeyboardEvent) => {
+      const normalizedCode = getNormalizedKeyboardEventCode(e);
+      if (normalizedCode) {
+        pressedKeyCodesRef.current.add(normalizedCode);
+      }
+
+      if (e.key === 'Escape') {
+        if (shortcutHelpOpen) {
+          setShortcutHelpOpen(false);
+        }
+        if (stageKeyboardFocused) {
+          setStageKeyboardFocused(false);
+          pressedKeyCodesRef.current.clear();
+          const activeEl = document.activeElement as HTMLElement | null;
+          if (activeEl && stageContainerRef.current?.contains(activeEl)) {
+            activeEl.blur();
+          }
+          stageContainerRef.current?.blur();
+        }
+        return;
+      }
+
+      if (!stageKeyboardFocused) return;
+      if (isEditableKeyboardTarget(e.target)) {
+        setStageKeyboardFocused(false);
+        pressedKeyCodesRef.current.clear();
+        return;
+      }
+
+      if (avatarPack && quickActions.length > 0) {
+        const matchedAction = findMatchingQuickActionForKeyEvent({
+          stageFocused: true,
+          quickActions,
+          event: e,
+          pressedCodes: pressedKeyCodesRef.current,
+        });
+        if (matchedAction) {
+          e.preventDefault();
+          e.stopPropagation();
+          handleTriggerQuickAction(matchedAction);
+          return;
+        }
+
+        // Prevent Tab focus escape ONLY when Tab is a registered chord prefix key
+        if (
+          (e.code === 'Tab' || e.key === 'Tab') &&
+          isRegisteredChordPrefixKey({
+            stageFocused: true,
+            quickActions,
+            event: e,
+          })
+        ) {
+          e.preventDefault();
+          return;
+        }
+      }
+
+      if (
+        !e.repeat &&
+        !overlayMode &&
+        !compactMode &&
+        keyboardShortcutActions.length > 0 &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        !e.metaKey &&
+        (e.key === '?' || (e.code === 'Slash' && e.shiftKey))
+      ) {
+        e.preventDefault();
+        e.stopPropagation();
+        setShortcutHelpOpen((prev) => {
+          const next = !prev;
+          if (next) setQuickActionsOpen(false);
+          return next;
+        });
+      }
+    };
+
+    const handleWindowKeyUp = (e: KeyboardEvent) => {
+      const normalizedCode = getNormalizedKeyboardEventCode(e);
+      if (normalizedCode) {
+        pressedKeyCodesRef.current.delete(normalizedCode);
+      }
+      if (typeof e.key === 'string' && e.key.trim()) {
+        pressedKeyCodesRef.current.delete(e.key.trim().toLowerCase());
+      }
+    };
+
+    const handleWindowBlur = () => {
+      pressedKeyCodesRef.current.clear();
+      setStageKeyboardFocused(false);
+    };
+
+    window.addEventListener('keydown', handleWindowKeyDown, true);
+    window.addEventListener('keyup', handleWindowKeyUp, true);
+    window.addEventListener('blur', handleWindowBlur);
+    return () => {
+      window.removeEventListener('keydown', handleWindowKeyDown, true);
+      window.removeEventListener('keyup', handleWindowKeyUp, true);
+      window.removeEventListener('blur', handleWindowBlur);
+    };
+  }, [
+    avatarPack,
+    compactMode,
+    handleTriggerQuickAction,
+    keyboardShortcutActions.length,
+    overlayMode,
+    quickActions,
+    shortcutHelpOpen,
+    stageKeyboardFocused,
+  ]);
+
+  const handleStagePointerDown = useCallback(
+    (e: React.PointerEvent<HTMLElement>) => {
+      const target = e.target as HTMLElement | null;
+      if (isEditableKeyboardTarget(target)) {
+        setStageKeyboardFocused(false);
+        pressedKeyCodesRef.current.clear();
+        return;
+      }
+      if (!overlayMode || e.button === 0) {
+        setStageKeyboardFocused(true);
+        const isInteractiveControl = Boolean(
+          target?.closest('button, a, input, textarea, select, [role="button"]')
+        );
+        if (!isInteractiveControl) {
+          stageContainerRef.current?.focus({ preventScroll: true });
+        }
+      }
+    },
+    [overlayMode]
+  );
 
   const handleStageFocus = useCallback((e: React.FocusEvent<HTMLElement>) => {
     if (isEditableKeyboardTarget(e.target)) {
@@ -1315,36 +1520,9 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
       isEditableKeyboardTarget(nextTarget as EventTarget)
     ) {
       setStageKeyboardFocused(false);
+      pressedKeyCodesRef.current.clear();
     }
   }, []);
-
-  const handleStageKeyDown = useCallback(
-    (e: React.KeyboardEvent<HTMLElement>) => {
-      if (e.key === 'Escape') {
-        setStageKeyboardFocused(false);
-        const activeEl = document.activeElement as HTMLElement | null;
-        if (activeEl && stageContainerRef.current?.contains(activeEl)) {
-          activeEl.blur();
-        }
-        stageContainerRef.current?.blur();
-        return;
-      }
-
-      if (!avatarPack || quickActions.length === 0) return;
-
-      const matchedAction = findMatchingQuickActionForKeyEvent({
-        stageFocused: stageKeyboardFocused,
-        quickActions,
-        event: e.nativeEvent,
-      });
-      if (!matchedAction) return;
-
-      e.preventDefault();
-      e.stopPropagation();
-      handleTriggerQuickAction(matchedAction);
-    },
-    [avatarPack, quickActions, stageKeyboardFocused, handleTriggerQuickAction]
-  );
 
   const handleQuickSliderChange = useCallback(
     (action: Live2dQuickAction, value: number) => {
@@ -1465,7 +1643,7 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
       data-overlay-stage={overlayMode ? 'true' : undefined}
       onFocus={handleStageFocus}
       onBlur={handleStageBlur}
-      onKeyDown={handleStageKeyDown}
+      onPointerDown={handleStagePointerDown}
       onPointerMove={handlePointerMove}
       onPointerLeave={handlePointerLeave}
       style={{ outline: 'none' }}
@@ -1626,7 +1804,14 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
               <button
                 type="button"
                 data-quick-actions-toggle="true"
-                onClick={() => setQuickActionsOpen((prev) => !prev)}
+                data-active-count={activeToggleCount}
+                onClick={() => {
+                  setQuickActionsOpen((prev) => {
+                    const next = !prev;
+                    if (next) setShortcutHelpOpen(false);
+                    return next;
+                  });
+                }}
                 className={`touch-target relative rounded-xl shadow-sm ${
                   quickActionsOpen || activeToggleCount > 0 ? 'kora-btn-primary' : 'kora-btn-glass'
                 }`}
@@ -1634,6 +1819,30 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
                 title="빠른 액션 열기"
               >
                 <SlidersHorizontal className="h-5 w-5" />
+              </button>
+            )}
+
+            {keyboardShortcutActions.length > 0 && (
+              <button
+                ref={shortcutHelpToggleRef}
+                type="button"
+                data-shortcut-help-toggle="true"
+                aria-expanded={shortcutHelpOpen}
+                aria-haspopup="dialog"
+                onClick={() => {
+                  setShortcutHelpOpen((prev) => {
+                    const next = !prev;
+                    if (next) setQuickActionsOpen(false);
+                    return next;
+                  });
+                }}
+                className={`touch-target relative rounded-xl shadow-sm ${
+                  shortcutHelpOpen ? 'kora-btn-primary' : 'kora-btn-glass'
+                }`}
+                aria-label={shortcutHelpOpen ? '단축키 도움말 닫기' : '단축키 도움말 열기'}
+                title="단축키 도움말"
+              >
+                <Keyboard className="h-5 w-5" />
               </button>
             )}
 
@@ -1759,16 +1968,17 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
                       action,
                       avatarPack?.gimmickDisplayLabels
                     );
+                    const readableHint = action.hotkeyHint
+                      ? formatHotkeyDisplay(action.hotkeyHint) || action.hotkeyHint
+                      : '';
                     return (
                       <button
                         key={action.id}
                         type="button"
+                        data-quick-action-item={action.id}
+                        aria-pressed={action.controlType === 'toggle' ? isOn : undefined}
                         onClick={() => handleTriggerQuickAction(action)}
-                        title={
-                          action.hotkeyHint
-                            ? `${displayLabel} · ${action.hotkeyHint}`
-                            : displayLabel
-                        }
+                        title={readableHint ? `${displayLabel} · ${readableHint}` : displayLabel}
                         className={`truncate rounded-xl px-3 text-xs ${
                           isOn ? 'kora-btn-primary' : 'kora-btn-glass'
                         }`}
@@ -1822,6 +2032,110 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
               })}
           </div>
         )}
+
+        {/* Floating Keyboard Shortcut Help Popover */}
+        {!overlayMode &&
+          !compactMode &&
+          avatarPack &&
+          shortcutHelpOpen &&
+          keyboardShortcutActions.length > 0 && (
+            <div
+              ref={shortcutHelpPopoverRef}
+              role="dialog"
+              aria-label="키보드 단축키 도움말"
+              data-shortcut-help-popover="true"
+              className={`kora-glass-modal absolute inset-x-3 z-30 flex max-h-[44vh] flex-col gap-2.5 overflow-x-hidden overflow-y-auto rounded-2xl p-3 sm:left-3 sm:right-auto sm:w-96 ${
+                settings.displayMode === 'bubble' ? 'bottom-16' : 'top-16'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex min-w-0 items-center gap-2">
+                  <Keyboard
+                    className="h-4 w-4 shrink-0"
+                    style={{ color: 'var(--rona-accent-text, var(--kora-accent-text))' }}
+                    aria-hidden="true"
+                  />
+                  <span
+                    className="truncate text-[14px] font-bold"
+                    style={{ color: 'var(--rona-text, var(--kora-text))' }}
+                  >
+                    키보드 단축키
+                  </span>
+                  <span
+                    className="shrink-0 text-xs font-medium tabular-nums"
+                    style={{ color: 'var(--rona-text-muted, var(--kora-text-muted))' }}
+                  >
+                    {keyboardShortcutActions.length}개
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  data-shortcut-help-close="true"
+                  onClick={() => setShortcutHelpOpen(false)}
+                  className="touch-target shrink-0 rounded-xl kora-btn-glass"
+                  aria-label="단축키 도움말 닫기"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <p
+                className="text-xs leading-snug"
+                style={{ color: 'var(--rona-text-secondary, var(--kora-text-secondary))' }}
+              >
+                스테이지를 선택한 상태에서 단축키를 누르거나 항목을 클릭해 바로 실행할 수 있습니다.
+              </p>
+
+              <div className="flex flex-col gap-1.5">
+                {keyboardShortcutActions.map(({ action, keycaps, displayHint }) => {
+                  const isOn = Boolean(activeQuickToggles[action.id]);
+                  const displayLabel = resolveGimmickDisplayLabel(
+                    action,
+                    avatarPack?.gimmickDisplayLabels
+                  );
+                  return (
+                    <button
+                      key={action.id}
+                      type="button"
+                      data-shortcut-help-item={action.id}
+                      data-shortcut-active={isOn ? 'true' : 'false'}
+                      aria-pressed={action.controlType === 'toggle' ? isOn : undefined}
+                      onClick={() => handleTriggerQuickAction(action)}
+                      className={`flex w-full min-w-0 items-center justify-between gap-2 rounded-xl px-3 py-2 text-left ${
+                        isOn ? 'kora-shortcut-row-active' : 'kora-shortcut-row'
+                      }`}
+                    >
+                      <span
+                        className="min-w-0 flex-1 truncate text-[13px] font-medium"
+                        style={{ color: 'var(--rona-text, var(--kora-text))' }}
+                      >
+                        {displayLabel}
+                      </span>
+                      <span
+                        className="flex shrink-0 items-center gap-1"
+                        data-shortcut-keycaps={displayHint}
+                      >
+                        {keycaps.map((cap, idx) => (
+                          <React.Fragment key={`${action.id}-cap-${idx}`}>
+                            {idx > 0 && (
+                              <span
+                                className="text-xs font-semibold"
+                                style={{ color: 'var(--rona-text-muted, var(--kora-text-muted))' }}
+                                aria-hidden="true"
+                              >
+                                +
+                              </span>
+                            )}
+                            <kbd className="kora-kbd">{cap}</kbd>
+                          </React.Fragment>
+                        ))}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
         {/* Empty avatar onboarding */}
         {!overlayMode && !avatarPack && (

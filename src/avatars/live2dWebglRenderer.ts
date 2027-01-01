@@ -1818,10 +1818,8 @@ export class Live2dWebglRenderer {
 
     if (params.viewerTransform) {
       renderer.viewerTransform = clampViewerTransform(params.viewerTransform);
-    } else if (params.metadata.vtsMeta?.initialTransform) {
-      renderer.viewerTransform = normalizeVtsInitialViewerTransform(
-        params.metadata.vtsMeta.initialTransform
-      );
+    } else {
+      renderer.viewerTransform = { scale: 1, offsetX: 0, offsetY: 0 };
     }
 
     // Parse physics (.physics3.json)

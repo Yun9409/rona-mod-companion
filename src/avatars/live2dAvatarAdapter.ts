@@ -120,7 +120,7 @@ export class Live2dAvatarAdapter implements AvatarAdapter {
         moodBindings: pack.moodBindings ?? parsed.suggestedMoodBindings,
         viewerTransform: pack.viewerTransform
           ? this.viewerTransform
-          : webglModule.normalizeVtsInitialViewerTransform(parsed.metadata.vtsMeta?.initialTransform),
+          : { scale: 1, offsetX: 0, offsetY: 0 },
         topSafeInsetRatio: this.topSafeInsetRatio,
         powerSave30Fps: context.settings.powerSave30Fps,
         maxDpr: context.settings.maxDpr,

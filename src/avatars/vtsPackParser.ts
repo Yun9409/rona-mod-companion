@@ -149,8 +149,8 @@ function parseVtsScale(sizeValue: unknown): number {
 }
 
 /**
- * Safely normalizes `.vtube.json` SavedModelPosition / ModelPosition into a bounded
- * viewer transform that can never push the model outside NDC [-1, 1] or shrink it out of sight.
+ * Safely normalizes `.vtube.json` SavedModelPosition / ModelPosition for initial framing.
+ * Corner x/y streaming offsets from `.vtube.json` are ignored so models always start centered at (0, 0).
  */
 export function normalizeVtsInitialViewerTransform(
   init?: VtsInitialTransform | null
@@ -159,13 +159,11 @@ export function normalizeVtsInitialViewerTransform(
     return { scale: 1, offsetX: 0, offsetY: 0 };
   }
   const rawScale = typeof init.scale === 'number' && Number.isFinite(init.scale) ? init.scale : 1;
-  const rawX = typeof init.x === 'number' && Number.isFinite(init.x) ? init.x : 0;
-  const rawY = typeof init.y === 'number' && Number.isFinite(init.y) ? init.y : 0;
 
   return {
     scale: Number(clamp(rawScale, 0.82, 1.45).toFixed(3)),
-    offsetX: Number(clamp(rawX * 0.35, -0.22, 0.22).toFixed(4)),
-    offsetY: Number(clamp(-rawY * 0.22, -0.16, 0.16).toFixed(4)),
+    offsetX: 0,
+    offsetY: 0,
   };
 }
 
@@ -543,7 +541,6 @@ export function buildAutoLive2dQuickActions(input: {
   };
 
   // 1) VTube Studio Hotkeys first (priority 1)
-  let hasActiveVtsHotkeys = false;
   if (input.vtsMeta?.hotkeys) {
     for (const hk of input.vtsMeta.hotkeys) {
       if (hk.isActive === false) continue;
@@ -554,7 +551,6 @@ export function buildAutoLive2dQuickActions(input: {
       const hotkeyHint = keyboardTriggers.length > 0 ? keyboardTriggers.join('+') : undefined;
 
       if (lowerAction.includes('expression') && !lowerAction.includes('removeall')) {
-        hasActiveVtsHotkeys = true;
         const cleanedHkFile = hk.file ? cleanLabel(hk.file).toLowerCase() : '';
         const matchedExpr = input.expressions.find(
           (expr) =>
@@ -579,7 +575,6 @@ export function buildAutoLive2dQuickActions(input: {
       } else if (lowerAction.includes('animation') || lowerAction.includes('motion')) {
         const targetMotion = hk.resolvedPath || hk.file;
         if (targetMotion) {
-          hasActiveVtsHotkeys = true;
           const label = hk.name.trim() || cleanLabel(targetMotion);
           pushUnique({
             id: `vts-mot-${hk.id}`,
@@ -631,15 +626,19 @@ export function buildAutoLive2dQuickActions(input: {
     });
   }
 
-  // 4) CDI3 single parameters (priority 4: deduplicated against priorities 1~3,
-  //    refined when model already has formal vtube hotkeys or .exp3.json expressions)
-  const hasFormalExpressionsOrHotkeys = hasActiveVtsHotkeys || input.expressions.length > 0;
-  if (input.cdi3Meta?.parameters) {
+  // 4) CDI3 single parameters (priority 4): strictly fallback-only when ZERO actions were
+  //    extracted from .vtube.json hotkeys or .exp3.json expressions.
+  const hasFormalVtubeOrExpressionActions = actions.some(
+    (action) =>
+      action.source === 'vtube' ||
+      (action.source === 'expression' && Boolean(action.expressionName))
+  );
+  if (!hasFormalVtubeOrExpressionActions && input.cdi3Meta?.parameters) {
     for (const param of input.cdi3Meta.parameters) {
       if (
         !isGimmickParameter(param, {
           physicsOutputParamIds: normalizedPhysicsOutputs,
-          allowNumericFallback: !hasFormalExpressionsOrHotkeys,
+          allowNumericFallback: true,
         })
       ) {
         continue;
