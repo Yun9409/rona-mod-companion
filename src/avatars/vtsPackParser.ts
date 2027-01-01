@@ -1,4 +1,5 @@
 import type {
+  AvatarViewerTransform,
   Cdi3PackMetadata,
   Cdi3ParameterEntry,
   Cdi3PartEntry,
@@ -136,6 +137,27 @@ function parseVtsScale(sizeValue: unknown): number {
     return Number(clamp(1 + sizeValue * 0.008, 0.55, 2.2).toFixed(3));
   }
   return Number(clamp(sizeValue, 0.55, 2.2).toFixed(3));
+}
+
+/**
+ * Safely normalizes `.vtube.json` SavedModelPosition / ModelPosition into a bounded
+ * viewer transform that can never push the model outside NDC [-1, 1] or shrink it out of sight.
+ */
+export function normalizeVtsInitialViewerTransform(
+  init?: VtsInitialTransform | null
+): AvatarViewerTransform {
+  if (!init) {
+    return { scale: 1, offsetX: 0, offsetY: 0 };
+  }
+  const rawScale = typeof init.scale === 'number' && Number.isFinite(init.scale) ? init.scale : 1;
+  const rawX = typeof init.x === 'number' && Number.isFinite(init.x) ? init.x : 0;
+  const rawY = typeof init.y === 'number' && Number.isFinite(init.y) ? init.y : 0;
+
+  return {
+    scale: Number(clamp(rawScale, 0.82, 1.45).toFixed(3)),
+    offsetX: Number(clamp(rawX * 0.35, -0.22, 0.22).toFixed(4)),
+    offsetY: Number(clamp(-rawY * 0.22, -0.16, 0.16).toFixed(4)),
+  };
 }
 
 function stripUtf8Bom(text: string): string {
@@ -386,6 +408,26 @@ function inferParamControlType(param: Cdi3ParameterEntry): 'toggle' | 'slider' {
   return 'toggle';
 }
 
+function normalizeActionLabelKey(raw: string): string {
+  const cleaned = cleanLabel(raw)
+    .normalize('NFC')
+    .replace(/[\s_-]+/g, '')
+    .toLowerCase();
+  return cleaned || raw.trim().normalize('NFC').toLowerCase();
+}
+
+function normalizeMotionTargetKey(raw: string): string {
+  const norm = raw.normalize('NFC').replace(/\\/g, '/').trim().toLowerCase();
+  return norm.split('/').pop() || norm;
+}
+
+const ACTION_SOURCE_PRIORITY: Record<Live2dQuickAction['source'], number> = {
+  vtube: 0,
+  cdi3: 1,
+  expression: 2,
+  manual: 3,
+};
+
 export function buildAutoLive2dQuickActions(input: {
   vtsMeta?: VtsPackMetadata;
   cdi3Meta?: Cdi3PackMetadata;
@@ -397,19 +439,46 @@ export function buildAutoLive2dQuickActions(input: {
   const actions: Live2dQuickAction[] = [];
   const seenExpressions = new Set<string>();
   const seenMotions = new Set<string>();
+  const seenMotionBasenames = new Set<string>();
   const seenParams = new Set<string>();
   const seenLabels = new Set<string>();
 
   const pushUnique = (action: Live2dQuickAction) => {
-    if (actions.length >= limit) return;
-    const labelKey = action.label.trim().toLowerCase();
+    const labelKey = normalizeActionLabelKey(action.label);
     if (!labelKey) return;
-    if (seenLabels.has(labelKey) && !action.parameterId) return;
+
+    const exprKey = action.expressionName ? normalizeActionLabelKey(action.expressionName) : '';
+    const exprRawLower = action.expressionName ? action.expressionName.trim().toLowerCase() : '';
+    const paramKey = action.parameterId ? action.parameterId.trim().toLowerCase() : '';
+    const motionKey = action.motionFile ? action.motionFile.trim().replace(/\\/g, '/').toLowerCase() : '';
+    const motionBaseKey = action.motionFile ? normalizeMotionTargetKey(action.motionFile) : '';
+
+    // Strict priority deduplication (vtube > cdi3 > exp3) across target IDs and normalized labels
+    if (seenLabels.has(labelKey)) return;
+    if (exprRawLower && (seenExpressions.has(exprRawLower) || seenExpressions.has(exprKey))) return;
+    if (paramKey && seenParams.has(paramKey)) return;
+    if (motionKey && (seenMotions.has(motionKey) || (motionBaseKey && seenMotionBasenames.has(motionBaseKey)))) {
+      return;
+    }
+
     seenLabels.add(labelKey);
-    actions.push(action);
+    if (exprRawLower) {
+      seenExpressions.add(exprRawLower);
+      if (exprKey) seenExpressions.add(exprKey);
+    }
+    if (paramKey) seenParams.add(paramKey);
+    if (motionKey) {
+      seenMotions.add(motionKey);
+      if (motionBaseKey) seenMotionBasenames.add(motionBaseKey);
+    }
+
+    actions.push({
+      ...action,
+      originalLabel: action.originalLabel ?? action.label,
+    });
   };
 
-  // 1) VTube Studio Hotkeys first (highest author intent)
+  // 1) VTube Studio Hotkeys first (highest priority: vtube > cdi3 > exp3)
   if (input.vtsMeta?.hotkeys) {
     for (const hk of input.vtsMeta.hotkeys) {
       if (hk.isActive === false) continue;
@@ -424,13 +493,13 @@ export function buildAutoLive2dQuickActions(input: {
             expr.name.toLowerCase() === hk.name.toLowerCase()
         );
         const exprName = matchedExpr?.name || (hk.file ? cleanLabel(hk.file) : hk.name);
-        seenExpressions.add(exprName.toLowerCase());
+        const label = hk.name.trim() || exprName;
+        const cat = inferQuickActionCategory(`${label} ${exprName}`);
         pushUnique({
           id: `vts-exp-${hk.id}`,
-          label: hk.name || exprName,
-          category: inferQuickActionCategory(`${hk.name} ${exprName}`) === 'parameter'
-            ? 'expression'
-            : inferQuickActionCategory(`${hk.name} ${exprName}`),
+          label,
+          originalLabel: label,
+          category: cat === 'parameter' ? 'expression' : cat,
           controlType: 'toggle',
           source: 'vtube',
           expressionName: exprName,
@@ -439,10 +508,11 @@ export function buildAutoLive2dQuickActions(input: {
       } else if (lowerAction.includes('animation') || lowerAction.includes('motion')) {
         const targetMotion = hk.resolvedPath || hk.file;
         if (targetMotion) {
-          seenMotions.add(targetMotion.toLowerCase());
+          const label = hk.name.trim() || cleanLabel(targetMotion);
           pushUnique({
             id: `vts-mot-${hk.id}`,
-            label: hk.name || cleanLabel(targetMotion),
+            label,
+            originalLabel: label,
             category: 'motion',
             controlType: 'trigger',
             source: 'vtube',
@@ -454,18 +524,17 @@ export function buildAutoLive2dQuickActions(input: {
     }
   }
 
-  // 2) CDI3 gimmick parameters (props, outfits, expressions, sliders, Param123 -> readable name)
+  // 2) CDI3 gimmick parameters (priority 2: deduplicated against vtube labels/targets)
   if (input.cdi3Meta?.parameters) {
     for (const param of input.cdi3Meta.parameters) {
       if (!isGimmickParameter(param)) continue;
-      if (seenParams.has(param.id.toLowerCase())) continue;
-      seenParams.add(param.id.toLowerCase());
 
       const controlType = inferParamControlType(param);
       const category = inferQuickActionCategory(`${param.id} ${param.name} ${param.groupName ?? ''}`);
       pushUnique({
         id: `cdi-param-${param.id}`,
         label: param.name,
+        originalLabel: param.name,
         category,
         controlType,
         source: 'cdi3',
@@ -478,15 +547,15 @@ export function buildAutoLive2dQuickActions(input: {
     }
   }
 
-  // 3) Remaining .exp3.json expressions as quick toggles (naturally sorted)
+  // 3) Remaining .exp3.json expressions as quick toggles (priority 3)
   const sortedExpressions = [...input.expressions].sort((a, b) => compareNatural(a.name, b.name));
   for (const expr of sortedExpressions) {
-    if (seenExpressions.has(expr.name.toLowerCase())) continue;
-    seenExpressions.add(expr.name.toLowerCase());
+    const label = cleanLabel(expr.name) || expr.name;
     const cat = inferQuickActionCategory(`${expr.name} ${expr.file}`);
     pushUnique({
       id: `exp-${expr.name}`,
-      label: cleanLabel(expr.name) || expr.name,
+      label,
+      originalLabel: label,
       category: cat === 'parameter' ? 'expression' : cat,
       controlType: 'toggle',
       source: 'expression',
@@ -494,16 +563,17 @@ export function buildAutoLive2dQuickActions(input: {
     });
   }
 
-  // 4) Non-idle motion groups as triggers if room remains (naturally sorted)
+  // 4) Non-idle motion groups as triggers
   const sortedGroups = Object.entries(input.motionGroups).sort(([a], [b]) => compareNatural(a, b));
   for (const [groupName, paths] of sortedGroups) {
     if (/idle|default|normal/i.test(groupName)) continue;
     const firstPath = paths[0];
-    if (!firstPath || seenMotions.has(firstPath.toLowerCase())) continue;
-    seenMotions.add(firstPath.toLowerCase());
+    if (!firstPath) continue;
+    const label = cleanLabel(groupName) || groupName;
     pushUnique({
       id: `mot-${groupName}`,
-      label: cleanLabel(groupName) || groupName,
+      label,
+      originalLabel: label,
       category: 'motion',
       controlType: 'trigger',
       source: 'expression',
@@ -512,7 +582,15 @@ export function buildAutoLive2dQuickActions(input: {
     });
   }
 
-  return actions;
+  // Apply strict numeric: true natural sort across the entire collected list (e.g. F9 -> F10 -> F11 -> F12)
+  actions.sort(
+    (a, b) =>
+      compareNatural(a.label, b.label) ||
+      ACTION_SOURCE_PRIORITY[a.source] - ACTION_SOURCE_PRIORITY[b.source] ||
+      compareNatural(a.id, b.id)
+  );
+
+  return actions.slice(0, limit);
 }
 
 export function parsePinnedItemsCount(rawText: string): number {

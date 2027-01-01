@@ -549,6 +549,7 @@ export interface AvatarMountContext {
   readCubismCoreBytes: () => Promise<Uint8Array | null>;
   readSpineRuntimeBytes?: () => Promise<Uint8Array | null>;
   settings: CompanionStageSettings;
+  topSafeInsetRatio?: number;
   onStatusChange?: (status: AvatarRuntimeStatus) => void;
 }
 
@@ -579,9 +580,11 @@ export interface AvatarAdapter {
   setPettingState?(active: boolean, x?: number, y?: number): void;
   hitTest?(normalizedX: number, normalizedY: number): AvatarHitAreaMatch | null;
   setViewerTransform?(transform: AvatarViewerTransform): void;
+  setTopSafeInsetRatio?(ratio: number): void;
   setQuickActionExpression?(expressionName: string, active: boolean): void;
   triggerQuickActionMotion?(motionFile?: string, motionGroup?: string): void;
   setQuickActionParameter?(parameterId: string, value: number | null): void;
+  toggleQuickActionParameter?(parameterId: string, active: boolean): void;
   updateRenderOptions?(opts: { powerSave30Fps?: boolean; maxDpr?: number }): void;
 }
 

@@ -12,6 +12,11 @@ import {
   parsePinnedItemsCount,
   parseVtubeJsonText,
 } from './vtsPackParser.ts';
+import {
+  applyKeyTxtEntriesToQuickActions,
+  extractKeyTxtEntriesFromZipFiles,
+  inferLive2dMoodBindingsFromLabels,
+} from '../services/gimmickLabelService.ts';
 
 export class Live2dPackValidationError extends Error {
   readonly code:
@@ -354,10 +359,10 @@ export function buildSuggestedLive2dMoodBindings(
 
   if (!bindings.neutral) {
     const idleGroup = groupNames.find((g) => /idle|normal|default/i.test(g));
-    if (expressions.length > 0 || idleGroup) {
+    if (idleGroup) {
       bindings.neutral = {
-        ...(expressions[0] ? { expressionName: expressions[0].name } : {}),
-        ...(idleGroup ? { motionGroup: idleGroup, motionIndex: 0 } : {}),
+        motionGroup: idleGroup,
+        motionIndex: 0,
       };
     }
   }
@@ -904,11 +909,36 @@ export function parseLive2dFromZipIndex(
   }
 
   // Auto-generate quick actions from VTS hotkeys + CDI3 gimmick params + naturally sorted expressions
-  const quickActions = buildAutoLive2dQuickActions({
+  const rawQuickActions = buildAutoLive2dQuickActions({
     vtsMeta,
     cdi3Meta,
     expressions,
     motionGroups,
+  });
+
+  // Auto-discover in-zip *.txt hotkey description files (e.g. key.txt) and apply hints + Korean labels
+  const discoveredKeyTxt = extractKeyTxtEntriesFromZipFiles(
+    files,
+    baseDir,
+    modelCandidates.length <= 1
+  );
+  const keyTxtApplied = applyKeyTxtEntriesToQuickActions({
+    quickActions: rawQuickActions,
+    expressions,
+    entries: discoveredKeyTxt.entries,
+  });
+  const quickActions = keyTxtApplied.quickActions;
+  const suggestedGimmickLabels =
+    Object.keys(keyTxtApplied.displayLabels).length > 0 ? keyTxtApplied.displayLabels : undefined;
+  const baseMoodBindings = buildSuggestedLive2dMoodBindings(expressions, motionGroups);
+  const suggestedMoodBindings = inferLive2dMoodBindingsFromLabels({
+    expressions,
+    motionGroups,
+    quickActions,
+    displayLabels: suggestedGimmickLabels,
+    keyTxtEntries: discoveredKeyTxt.entries,
+    existingBindings: baseMoodBindings,
+    overwriteExisting: false,
   });
 
   // Pick thumbnail candidate without decoding huge 8K texture atlases when a preview/icon exists:
@@ -958,6 +988,9 @@ export function parseLive2dFromZipIndex(
     ...(vtsMeta ? { vtsMeta } : {}),
     ...(cdi3Meta ? { cdi3Meta } : {}),
     ...(quickActions.length > 0 ? { quickActions } : {}),
+    ...(discoveredKeyTxt.detectedFiles.length > 0 ? { detectedKeyTxtFiles: discoveredKeyTxt.detectedFiles } : {}),
+    ...(discoveredKeyTxt.entries.length > 0 ? { keyTxtEntries: discoveredKeyTxt.entries } : {}),
+    ...(suggestedGimmickLabels ? { suggestedGimmickLabels } : {}),
     warnings,
     fileCount: files.size,
   };
@@ -966,7 +999,7 @@ export function parseLive2dFromZipIndex(
     files,
     metadata,
     modelCandidates,
-    suggestedMoodBindings: buildSuggestedLive2dMoodBindings(expressions, motionGroups),
+    suggestedMoodBindings,
     thumbnailCandidate,
   };
 }

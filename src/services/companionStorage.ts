@@ -1,3 +1,4 @@
+import { normalizeVtsInitialViewerTransform } from '../avatars/vtsPackParser.ts';
 import {
   AVATAR_PACK_OVERSIZE_BYTES,
   DEFAULT_STAGE_SETTINGS,
@@ -340,6 +341,7 @@ export class CompanionStorageService {
         | 'live2dMeta'
         | 'moodBindings'
         | 'live2dQuickActions'
+        | 'gimmickDisplayLabels'
         | 'viewerTransform'
         | 'spineMoodBindings'
         | 'vrmMoodBindings'
@@ -486,12 +488,13 @@ export class CompanionStorageService {
     const totalBytes = archiveSaved.byteLength + (thumbnailByteLength ?? 0);
     const vtsInit = input.live2dMeta.vtsMeta?.initialTransform;
     const initialViewerTransform = vtsInit
-      ? {
-          scale: vtsInit.scale,
-          offsetX: vtsInit.x,
-          offsetY: vtsInit.y,
-        }
+      ? normalizeVtsInitialViewerTransform(vtsInit)
       : undefined;
+    const initialGimmickLabels =
+      input.live2dMeta.suggestedGimmickLabels &&
+      Object.keys(input.live2dMeta.suggestedGimmickLabels).length > 0
+        ? { ...input.live2dMeta.suggestedGimmickLabels }
+        : undefined;
 
     const pack: AvatarPackRecord = {
       id,
@@ -508,6 +511,7 @@ export class CompanionStorageService {
       live2dMeta: input.live2dMeta,
       moodBindings: input.moodBindings,
       ...(input.live2dMeta.quickActions ? { live2dQuickActions: input.live2dMeta.quickActions } : {}),
+      ...(initialGimmickLabels ? { gimmickDisplayLabels: initialGimmickLabels } : {}),
       ...(initialViewerTransform ? { viewerTransform: initialViewerTransform } : {}),
       totalBytes,
       oversizeWarning: totalBytes > AVATAR_PACK_OVERSIZE_BYTES,

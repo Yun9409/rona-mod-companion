@@ -27,6 +27,7 @@ export class Live2dAvatarAdapter implements AvatarAdapter {
   private fallbackWrap: HTMLDivElement | null = null;
   private fallbackImg: HTMLImageElement | null = null;
   private viewerTransform: AvatarViewerTransform = { scale: 1, offsetX: 0, offsetY: 0 };
+  private topSafeInsetRatio = 0;
   private lookX = 0;
   private lookY = 0;
   private manualPaused = false;
@@ -53,6 +54,10 @@ export class Live2dAvatarAdapter implements AvatarAdapter {
     this.container = container;
     this.pack = pack;
     this.viewerTransform = clampViewerTransform(pack.viewerTransform);
+    this.topSafeInsetRatio =
+      typeof context.topSafeInsetRatio === 'number' && Number.isFinite(context.topSafeInsetRatio)
+        ? Math.max(0, Math.min(0.42, context.topSafeInsetRatio))
+        : 0;
     container.innerHTML = '';
 
     if (typeof document !== 'undefined') {
@@ -112,12 +117,20 @@ export class Live2dAvatarAdapter implements AvatarAdapter {
         files: parsed.files,
         metadata: parsed.metadata,
         moodBindings: pack.moodBindings ?? parsed.suggestedMoodBindings,
-        viewerTransform: this.viewerTransform,
+        viewerTransform: pack.viewerTransform
+          ? this.viewerTransform
+          : webglModule.normalizeVtsInitialViewerTransform(parsed.metadata.vtsMeta?.initialTransform),
+        topSafeInsetRatio: this.topSafeInsetRatio,
         powerSave30Fps: context.settings.powerSave30Fps,
         maxDpr: context.settings.maxDpr,
         autoBlink: context.settings.autoBlink,
         idleEyeMovement: context.settings.idleEyeMovement,
         physicsEnabled: context.settings.physicsEnabled,
+        onRuntimeIssue: (issueStatus) => {
+          if (!this.disposed) {
+            context.onStatusChange?.(issueStatus);
+          }
+        },
       });
 
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
@@ -127,12 +140,13 @@ export class Live2dAvatarAdapter implements AvatarAdapter {
       return { mode: 'ready' };
     } catch (err) {
       await this.mountThumbnailFallback(container, pack, context);
+      const reason =
+        err instanceof Error && err.message.trim()
+          ? err.message.trim()
+          : '알 수 없는 WebGL 초기화 오류';
       return {
         mode: 'fallback-thumbnail',
-        message:
-          err instanceof Error
-            ? `실시간 렌더링 대신 썸네일로 표시합니다: ${err.message}`
-            : '실시간 렌더링 대신 썸네일로 표시합니다.',
+        message: `실시간 Live2D 렌더링 실패 · ${reason}`,
       };
     }
   }
@@ -141,6 +155,8 @@ export class Live2dAvatarAdapter implements AvatarAdapter {
     if (!this.fallbackWrap) return;
     const tx = this.lookX * 6 + this.viewerTransform.offsetX * 160;
     const ty = this.lookY * 3.5 + this.viewerTransform.offsetY * 160;
+    this.fallbackWrap.style.paddingTop =
+      this.topSafeInsetRatio > 0 ? `${Math.round(this.topSafeInsetRatio * 100)}%` : '0px';
     this.fallbackWrap.style.transform = `translate3d(${tx.toFixed(1)}px, ${ty.toFixed(1)}px, 0) scale(${this.viewerTransform.scale.toFixed(3)})`;
   }
 
@@ -238,6 +254,14 @@ export class Live2dAvatarAdapter implements AvatarAdapter {
     }
   }
 
+  setTopSafeInsetRatio(ratio: number): void {
+    this.topSafeInsetRatio = Number.isFinite(ratio) ? Math.max(0, Math.min(0.42, ratio)) : 0;
+    this.renderer?.setTopSafeInsetRatio(this.topSafeInsetRatio);
+    if (!this.renderer) {
+      this.applyFallbackTransform();
+    }
+  }
+
   hitTest(normalizedX: number, normalizedY: number): AvatarHitAreaMatch | null {
     return this.renderer?.hitTest(normalizedX, normalizedY) ?? null;
   }
@@ -299,6 +323,10 @@ export class Live2dAvatarAdapter implements AvatarAdapter {
 
   setQuickActionParameter(parameterId: string, value: number | null): void {
     this.renderer?.setQuickActionParameter(parameterId, value);
+  }
+
+  toggleQuickActionParameter(parameterId: string, active: boolean): void {
+    this.renderer?.toggleQuickActionParameter(parameterId, active);
   }
 
   updateRenderOptions(opts: { powerSave30Fps?: boolean; maxDpr?: number }): void {

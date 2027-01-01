@@ -21,10 +21,17 @@ import {
   parseLive2dZipBytes,
 } from '../src/avatars/live2dPackParser.ts';
 import {
+  Live2dExpressionManager,
   computeEmotionIntensityParams,
+  computeGpuSafeTextureDimensions,
   computeLive2dProjection,
+  computeModelVertexBounds,
+  evaluateLive2dFramingCalibration,
+  normalizeVtsInitialViewerTransform,
+  parseExp3JsonText,
   releaseCubismResources,
   resolveCubismRenderOrders,
+  stepCubismPoseGroups,
   verifyMocConsistency,
 } from '../src/avatars/live2dWebglRenderer.ts';
 import {
@@ -64,7 +71,17 @@ import {
   inspectLive2dZipTextureReport,
   optimizeLive2dZipTextures,
   readImageDimensions,
+  rewriteModel3Textures,
 } from '../src/services/textureOptimizer.ts';
+import {
+  applyKeyTxtEntriesToQuickActions,
+  decodeKeyTxtBytes,
+  inferLive2dMoodBindingsFromLabels,
+  parseGimmickKeyTxt,
+  resolveGimmickDisplayLabel,
+  translateGimmickLabelOffline,
+  translatePackGimmickLabels,
+} from '../src/services/gimmickLabelService.ts';
 import { createAvatarAdapter } from '../src/avatars/avatarFactory.ts';
 import {
   SpinePackValidationError,
@@ -529,7 +546,7 @@ test('manifest.json: enforces 6 minimal permissions and excludes models permissi
 
   assert.equal(manifest.schemaVersion, '1.0');
   assert.equal(manifest.id, 'rona-mod-companion');
-  assert.equal(manifest.version, '1.3.2');
+  assert.equal(manifest.version, '1.3.3');
   assert.equal(manifest.entry, 'index.html');
   assert.equal(manifest.mode, 'workspace-tile');
   assert.equal(manifest.repo, 'Yun9409/rona-mod-companion');
@@ -1961,4 +1978,525 @@ test('live2dPackParser v1.3.2 Case 2 (dua.zip): 2-level nested folder, 8K refere
     () => parseLive2dZipBytes(brokenJsonWith4k),
     (err) => err instanceof Live2dPackValidationError && err.code === 'INVALID_MODEL3_JSON'
   );
+});
+
+test('v1.3.3 regression 1: dua/dua/Dua.model3.json 7x8K texture rewrite, MAX_TEXTURE_SIZE downscale, and off-screen framing recalibration', async () => {
+  // 1) 2-level nested dua/dua/Dua.model3.json with mixed-case / backslash / ./ relative paths across 7x8192 textures
+  const duaModel3 = {
+    Version: 3,
+    FileReferences: {
+      Moc: 'Dua.moc3',
+      Textures: [
+        './Dua.8192\\texture_00.PNG',
+        'dua.8192/Texture_01.png',
+        'Dua.8192/texture_02.png',
+        'Dua.8192/texture_03.png',
+        'Dua.8192/texture_04.png',
+        'Dua.8192/texture_05.png',
+        'Dua.8192/texture_06.png',
+      ],
+    },
+  };
+
+  const zipFiles = {
+    'dua/dua/Dua.model3.json': utf8Bytes('\uFEFF' + JSON.stringify(duaModel3)),
+    'dua/dua/Dua.moc3': new Uint8Array([0x4d, 0x4f, 0x43, 0x33, 5, 0, 1, 2]),
+    'dua/dua/QQ20260120-215646.png': makeFakePngWithDimensions(800, 1200, 64),
+  };
+  for (let i = 0; i < 7; i++) {
+    zipFiles[`dua/dua/Dua.8192/texture_0${i}.png`] = makeFakePngWithDimensions(8192, 8192, 120);
+  }
+  const duaZip = zipSync(zipFiles);
+
+  // Direct rewriteModel3Textures check with case & backslash normalization
+  const renameMap = new Map([
+    ['dua/dua/Dua.8192/texture_00.png', 'dua/dua/Dua.8192/texture_00.webp'],
+    ['dua/dua/Dua.8192/texture_01.png', 'dua/dua/Dua.8192/texture_01.webp'],
+  ]);
+  const rewrittenBytes = rewriteModel3Textures(
+    zipFiles['dua/dua/Dua.model3.json'],
+    'dua/dua/Dua.model3.json',
+    renameMap
+  );
+  const rewrittenJson = JSON.parse(new TextDecoder('utf-8').decode(rewrittenBytes));
+  assert.equal(rewrittenJson.FileReferences.Textures[0], 'Dua.8192/texture_00.webp');
+  assert.equal(rewrittenJson.FileReferences.Textures[1], 'Dua.8192/texture_01.webp');
+
+  // Full 2048px WebP optimization + immediate parseLive2dFromZipIndex verification (0 missing textures)
+  const optWebp = await optimizeLive2dZipTextures(duaZip, {
+    maxDimension: 2048,
+    format: 'image/webp',
+    resizeImageFn: async (input) => ({
+      bytes: makeFakePngWithDimensions(input.targetWidth, input.targetHeight, 24),
+      mimeType: 'image/webp',
+      width: input.targetWidth,
+      height: input.targetHeight,
+    }),
+  });
+  assert.equal(optWebp.resizedCount, 7);
+  assert.equal(optWebp.convertedCount, 7);
+  const reparsedWebp = parseLive2dFromZipIndex(extractNormalizedLive2dZipIndex(optWebp.zipBytes));
+  assert.equal(reparsedWebp.metadata.texturePaths.length, 7);
+  assert.ok(reparsedWebp.metadata.texturePaths.every((p) => p.startsWith('dua/dua/Dua.8192/') && p.endsWith('.webp')));
+
+  // Full 2048px PNG optimization also succeeds cleanly with 0 missing textures
+  const optPng = await optimizeLive2dZipTextures(duaZip, {
+    maxDimension: 2048,
+    format: 'image/png',
+    resizeImageFn: async (input) => ({
+      bytes: makeFakePngWithDimensions(input.targetWidth, input.targetHeight, 32),
+      mimeType: 'image/png',
+      width: input.targetWidth,
+      height: input.targetHeight,
+    }),
+  });
+  assert.equal(optPng.resizedCount, 7);
+  const reparsedPng = parseLive2dFromZipIndex(extractNormalizedLive2dZipIndex(optPng.zipBytes));
+  assert.equal(reparsedPng.metadata.texturePaths.length, 7);
+
+  // Guard: 0-byte resize output must throw rather than silently writing blank textures
+  await assert.rejects(
+    () =>
+      optimizeLive2dZipTextures(duaZip, {
+        maxDimension: 2048,
+        format: 'image/webp',
+        resizeImageFn: async () => ({
+          bytes: new Uint8Array(0),
+          mimeType: 'image/webp',
+          width: 2048,
+          height: 2048,
+        }),
+      }),
+    /비어 있습니다/
+  );
+
+  // 2) GPU MAX_TEXTURE_SIZE downscale calculation
+  assert.deepEqual(computeGpuSafeTextureDimensions(8192, 8192, 4096), {
+    width: 4096,
+    height: 4096,
+    downscaled: true,
+  });
+  assert.deepEqual(computeGpuSafeTextureDimensions(8192, 4096, 2048), {
+    width: 2048,
+    height: 1024,
+    downscaled: true,
+  });
+  assert.deepEqual(computeGpuSafeTextureDimensions(2048, 2048, 4096), {
+    width: 2048,
+    height: 2048,
+    downscaled: false,
+  });
+
+  // 3) VTS initialTransform safe normalization keeps extreme .vtube.json offsets bounded
+  const safeInit = normalizeVtsInitialViewerTransform({ x: 0.8, y: -0.8, scale: 0.55 });
+  assert.ok(safeInit.scale >= 0.82 && safeInit.scale <= 1.45);
+  assert.ok(Math.abs(safeInit.offsetX) <= 0.22);
+  assert.ok(Math.abs(safeInit.offsetY) <= 0.16);
+
+  // 4) First-frame vertex bounding box off-screen / tiny-scale auto-recalibration
+  const fakeDrawables = {
+    count: 1,
+    dynamicFlags: new Uint8Array([0x01]),
+    opacities: new Float32Array([1.0]),
+    indices: [new Uint16Array([0, 1, 2])],
+    // Vertices shifted far away from origin (simulating misconfigured CanvasOrigin / PPU)
+    vertexPositions: [new Float32Array([10.0, 12.0, 11.5, 12.0, 10.75, 14.2])],
+  };
+  const bounds = computeModelVertexBounds(fakeDrawables);
+  assert.ok(bounds);
+  const calibration = evaluateLive2dFramingCalibration({
+    canvasInfo: { CanvasWidth: 2000, CanvasHeight: 2000, CanvasOriginX: 1000, CanvasOriginY: 1000, PixelsPerUnit: 1000 },
+    bounds,
+    viewportWidth: 412,
+    viewportHeight: 800,
+    viewerTransform: { scale: 1, offsetX: 0, offsetY: 0 },
+    topSafeInsetRatio: 0.21,
+  });
+  assert.equal(calibration.needsRecalibration, true);
+  // After recalibration, model center maps cleanly inside NDC [-1, 1] and top stays below top bubble
+  const calMinX = bounds.minX * calibration.calibratedProjection.scaleX + calibration.calibratedProjection.offsetX;
+  const calMaxX = bounds.maxX * calibration.calibratedProjection.scaleX + calibration.calibratedProjection.offsetX;
+  const calMinY = bounds.minY * calibration.calibratedProjection.scaleY + calibration.calibratedProjection.offsetY;
+  const calMaxY = bounds.maxY * calibration.calibratedProjection.scaleY + calibration.calibratedProjection.offsetY;
+  assert.ok(calMinX >= -1 && calMaxX <= 1);
+  assert.ok(calMinY >= -1 && calMaxY <= 0.65);
+});
+
+test('v1.3.3 regression 2: .exp3.json BOM strip, case-insensitive Blend, exact 0.0/1.0 convergence, and mutually exclusive arm/pose swap', () => {
+  // 1) UTF-8 BOM + lowercase blend + explicit FadeInTime/FadeOutTime
+  const expNormalHandOff = parseExp3JsonText(
+    '\uFEFF' +
+      JSON.stringify({
+        Type: 'Live2D Expression',
+        FadeInTime: 0.3,
+        FadeOutTime: 0.3,
+        Parameters: [
+          { Id: 'ParamNormalHand', Value: 0, Blend: 'overwrite' },
+          { Id: 'ParamNormalHandAlpha', Value: 0, Blend: 'multiply' },
+        ],
+      }),
+    '正常手关闭'
+  );
+  const expLongHairOff = parseExp3JsonText(
+    '\uFEFF' +
+      JSON.stringify({
+        Type: 'Live2D Expression',
+        FadeInTime: 0.25,
+        FadeOutTime: 0.25,
+        Parameters: [{ Id: 'ParamLongHair', Value: -1, Blend: 'add' }],
+      }),
+    '长发关闭'
+  );
+  const expGamepad = parseExp3JsonText(
+    JSON.stringify({
+      Type: 'Live2D Expression',
+      FadeInTime: 0.2,
+      FadeOutTime: 0.2,
+      Parameters: [
+        { Id: 'ParamNormalHand', Value: 0, Blend: 'Overwrite' },
+        { Id: 'ParamGamepad', Value: 1, Blend: 'Overwrite' },
+      ],
+    }),
+    '手势游戏机'
+  );
+  const expPhone = parseExp3JsonText(
+    JSON.stringify({
+      Type: 'Live2D Expression',
+      FadeInTime: 0.2,
+      FadeOutTime: 0.2,
+      Parameters: [
+        { Id: 'ParamNormalHand', Value: 0, Blend: 'Overwrite' },
+        { Id: 'ParamGamepad', Value: 0, Blend: 'Overwrite' },
+        { Id: 'ParamPhone', Value: 1, Blend: 'Overwrite' },
+      ],
+    }),
+    '手势-拿电话'
+  );
+
+  assert.ok(expNormalHandOff && expLongHairOff && expGamepad && expPhone);
+  assert.equal(expNormalHandOff.parameters[0].blend, 'Overwrite');
+  assert.equal(expNormalHandOff.parameters[1].blend, 'Multiply');
+  assert.equal(expLongHairOff.parameters[0].blend, 'Add');
+
+  const ids = ['ParamNormalHand', 'ParamNormalHandAlpha', 'ParamLongHair', 'ParamGamepad', 'ParamPhone'];
+  const mins = new Float32Array([0, 0, 0, 0, 0]);
+  const maxs = new Float32Array([1, 1, 1, 1, 1]);
+  const defs = new Float32Array([1, 1, 1, 0, 0]);
+  const vals = new Float32Array(defs);
+  const paramMap = new Map(ids.map((id, i) => [id, i]));
+  const store = { count: ids.length, ids, minimumValues: mins, maximumValues: maxs, defaultValues: defs, values: vals };
+
+  const mgr = new Live2dExpressionManager();
+  mgr.registerExpression(expNormalHandOff);
+  mgr.registerExpression(expLongHairOff);
+  mgr.registerExpression(expGamepad);
+  mgr.registerExpression(expPhone);
+
+  const stepFrames = (frames, dt = 1 / 30) => {
+    let pinned = new Set();
+    for (let f = 0; f < frames; f++) {
+      vals.set(defs);
+      pinned = mgr.stepAndApply(store, paramMap, dt);
+    }
+    return pinned;
+  };
+
+  // Toggle ON 正常手关闭 & 长发关闭 -> Overwrite, Multiply, and Add must all converge to EXACT 0.0 (never ~0.5)
+  mgr.setQuickExpression('正常手关闭', true);
+  mgr.setQuickExpression('长发关闭', true);
+  const pinnedOn = stepFrames(20, 1 / 30);
+  assert.equal(mgr.getWeight('正常手关闭', 'quick'), 1);
+  assert.equal(mgr.getWeight('长发关闭', 'quick'), 1);
+  assert.equal(vals[paramMap.get('ParamNormalHand')], 0);
+  assert.equal(vals[paramMap.get('ParamNormalHandAlpha')], 0);
+  assert.equal(vals[paramMap.get('ParamLongHair')], 0);
+  assert.ok(pinnedOn.has('ParamNormalHand'));
+  assert.ok(pinnedOn.has('ParamNormalHandAlpha'));
+
+  // Toggle OFF 正常手关闭 & 长发关闭 -> weights reach EXACT 0.0 and parameters return cleanly to default 1.0 with zero residue
+  mgr.setQuickExpression('正常手关闭', false);
+  mgr.setQuickExpression('长发关闭', false);
+  stepFrames(20, 1 / 30);
+  assert.equal(mgr.getWeight('正常手关闭', 'quick'), 0);
+  assert.equal(mgr.getWeight('长发关闭', 'quick'), 0);
+  assert.equal(vals[paramMap.get('ParamNormalHand')], 1);
+  assert.equal(vals[paramMap.get('ParamNormalHandAlpha')], 1);
+  assert.equal(vals[paramMap.get('ParamLongHair')], 1);
+
+  // Mutually exclusive gesture switch: 手势游戏机 -> 手势-拿电话 reaches exact 0.0 / 1.0 boundaries
+  mgr.setQuickExpression('手势游戏机', true);
+  stepFrames(15, 1 / 30);
+  assert.equal(vals[paramMap.get('ParamNormalHand')], 0);
+  assert.equal(vals[paramMap.get('ParamGamepad')], 1);
+  assert.equal(vals[paramMap.get('ParamPhone')], 0);
+
+  mgr.setQuickExpression('手势-拿电话', true);
+  stepFrames(15, 1 / 30);
+  assert.equal(vals[paramMap.get('ParamNormalHand')], 0);
+  assert.equal(vals[paramMap.get('ParamGamepad')], 0);
+  assert.equal(vals[paramMap.get('ParamPhone')], 1);
+
+  // Pose group mutual exclusion converges to exact 1.0 / 0.0 when switching away from index 0
+  const poseConfig = {
+    fadeInTime: 0.2,
+    groups: [[{ id: 'PartArmNormal', links: [] }, { id: 'PartArmGamepad', links: [] }]],
+  };
+  const parts = {
+    count: 2,
+    ids: ['PartArmNormal', 'PartArmGamepad'],
+    opacities: new Float32Array([1, 0]),
+  };
+  const partMap = new Map([
+    ['PartArmNormal', 0],
+    ['PartArmGamepad', 1],
+  ]);
+  const groupStates = [];
+  stepCubismPoseGroups({ poseConfig, parts, partIndexMap: partMap, groupStates, dtSec: 0.05 });
+  assert.equal(groupStates[0].lastVisibleIndex, 0);
+  // Activate PartArmGamepad -> must take over cleanly instead of sticking on PartArmNormal at 0.5
+  parts.opacities[1] = 0.6;
+  for (let i = 0; i < 12; i++) {
+    stepCubismPoseGroups({ poseConfig, parts, partIndexMap: partMap, groupStates, dtSec: 1 / 30 });
+  }
+  assert.equal(parts.opacities[0], 0);
+  assert.equal(parts.opacities[1], 1);
+});
+
+test('v1.3.3 regression 3: buildAutoLive2dQuickActions vtube > cdi3 > exp3 deduplication and strict F9..F12 natural sort', () => {
+  const actions = buildAutoLive2dQuickActions({
+    vtsMeta: {
+      hotkeys: [
+        { id: 'hk-w', name: 'W', action: 'ToggleExpression', file: 'W.exp3.json', triggers: ['W'] },
+        { id: 'hk-r', name: 'R', action: 'ToggleExpression', file: 'R.exp3.json', triggers: ['R'] },
+        { id: 'hk-t', name: 'T', action: 'ToggleExpression', file: 'T.exp3.json', triggers: ['T'] },
+        { id: 'hk-y', name: 'Y', action: 'ToggleExpression', file: 'Y.exp3.json', triggers: ['Y'] },
+        { id: 'hk-f10', name: 'F10', action: 'ToggleExpression', file: 'F10.exp3.json', triggers: ['F10'] },
+        { id: 'hk-f11', name: 'F11', action: 'ToggleExpression', file: 'F11.exp3.json', triggers: ['F11'] },
+        { id: 'hk-f12', name: 'F12', action: 'ToggleExpression', file: 'F12.exp3.json', triggers: ['F12'] },
+        { id: 'hk-f9', name: 'F9', action: 'ToggleExpression', file: 'F9.exp3.json', triggers: ['F9'] },
+        { id: 'hk-q', name: '?', action: 'ToggleExpression', file: 'q.exp3.json', triggers: ['1'] },
+        { id: 'hk-cat', name: '猫耳开', action: 'ToggleExpression', file: 'cat.exp3.json', triggers: ['2'] },
+      ],
+      parameterMappings: [],
+    },
+    cdi3Meta: {
+      parameters: [
+        // Duplicates of vtube hotkeys `?` and `猫耳开` must be suppressed
+        { id: 'Param101', name: '?' },
+        { id: 'Param102', name: '猫耳开' },
+        // Unique CDI3 parameter kept over exp3 duplicate
+        { id: 'Param103', name: '发饰开关' },
+      ],
+      parameterGroups: [],
+      parts: [],
+      parameterDisplayNames: { Param101: '?', Param102: '猫耳开', Param103: '发饰开关' },
+    },
+    expressions: [
+      { name: 'W', file: 'W.exp3.json' },
+      { name: 'R', file: 'R.exp3.json' },
+      { name: 'T', file: 'T.exp3.json' },
+      { name: 'Y', file: 'Y.exp3.json' },
+      { name: 'F10', file: 'F10.exp3.json' },
+      { name: 'F11', file: 'F11.exp3.json' },
+      { name: 'F12', file: 'F12.exp3.json' },
+      { name: 'F9', file: 'F9.exp3.json' },
+      { name: 'q', file: 'q.exp3.json' },
+      { name: 'cat', file: 'cat.exp3.json' },
+      // Duplicate label with CDI3 `发饰开关` -> CDI3 must win over exp3
+      { name: '发饰开关', file: '发饰开关.exp3.json' },
+    ],
+    motionGroups: {},
+  });
+
+  // Deduplication checks: exact 1 occurrence of `?`, `猫耳开`, and `发饰开关` with strict priority vtube > cdi3 > exp3
+  const qActions = actions.filter((a) => a.label === '?');
+  assert.equal(qActions.length, 1);
+  assert.equal(qActions[0].source, 'vtube');
+
+  const catActions = actions.filter((a) => a.label === '猫耳开');
+  assert.equal(catActions.length, 1);
+  assert.equal(catActions[0].source, 'vtube');
+
+  const hairAccActions = actions.filter((a) => a.label === '发饰开关');
+  assert.equal(hairAccActions.length, 1);
+  assert.equal(hairAccActions[0].source, 'cdi3');
+
+  // Strict numeric: true natural sort across entire list -> F9 -> F10 -> F11 -> F12 and R -> T -> W -> Y
+  const fLabels = actions.map((a) => a.label).filter((l) => /^F\d+$/.test(l));
+  assert.deepEqual(fLabels, ['F9', 'F10', 'F11', 'F12']);
+  const letterLabels = actions.map((a) => a.label).filter((l) => /^[RTWY]$/.test(l));
+  assert.deepEqual(letterLabels, ['R', 'T', 'W', 'Y']);
+});
+
+test('v1.3.3 regression 4: gimmickLabelService offline dictionary, key.txt parsing, and 6-emotion auto mapping', async () => {
+  // 1) Offline dictionary translation covers core CJK & English terms
+  assert.equal(translateGimmickLabelOffline('正常手关闭'), '기본 손 끄기');
+  assert.equal(translateGimmickLabelOffline('长发关闭'), '긴 머리 끄기');
+  assert.equal(translateGimmickLabelOffline('水印打开'), '워터마크 켜기');
+  assert.equal(translateGimmickLabelOffline('外套关闭'), '겉옷 끄기');
+  assert.equal(translateGimmickLabelOffline('发饰开关'), '머리 장식 전환');
+  assert.equal(translateGimmickLabelOffline('哭泣'), '울기');
+  assert.equal(translateGimmickLabelOffline('生气'), '화남');
+  assert.equal(translateGimmickLabelOffline('脸红'), '볼 붉히기');
+  assert.equal(translateGimmickLabelOffline('手势游戏机'), '손짓 게임기');
+  assert.equal(translateGimmickLabelOffline('手势-拿电话'), '손짓 전화 들기');
+
+  // 2) key.txt parsing including tight format `Ctrl+F1脸红` and GBK byte decoding
+  const sampleKeyTxt = [
+    'Ctrl+F1脸红',
+    'Ctrl+F2 开心',
+    'F3: 哭泣',
+    'F4 - 生气',
+    'F5 惊讶',
+    'F6 默认',
+    'Alt+1 外套关闭',
+  ].join('\n');
+  const parsedEntries = parseGimmickKeyTxt(sampleKeyTxt, 'key.txt');
+  assert.equal(parsedEntries.length, 7);
+  assert.equal(parsedEntries[0].hotkey, 'Ctrl+F1');
+  assert.equal(parsedEntries[0].rawKeyToken, 'F1');
+  assert.equal(parsedEntries[0].rawDescription, '脸红');
+  assert.equal(parsedEntries[0].koreanLabel, '볼 붉히기');
+
+  // Verify UTF-8 BOM decoding helper
+  const decodedBom = decodeKeyTxtBytes(utf8Bytes('\uFEFFCtrl+F1脸红'));
+  assert.equal(decodedBom, 'Ctrl+F1脸红');
+
+  // 3) Apply key.txt to Dua-style key-code expressions (F1..F6) without altering internal expressionName
+  const duaExpressions = [
+    { name: 'F1', file: 'dua/dua/F1.exp3.json' },
+    { name: 'F2', file: 'dua/dua/F2.exp3.json' },
+    { name: 'F3', file: 'dua/dua/F3.exp3.json' },
+    { name: 'F4', file: 'dua/dua/F4.exp3.json' },
+    { name: 'F5', file: 'dua/dua/F5.exp3.json' },
+    { name: 'F6', file: 'dua/dua/F6.exp3.json' },
+  ];
+  const duaActions = duaExpressions.map((e) => ({
+    id: `exp-${e.name}`,
+    label: e.name,
+    originalLabel: e.name,
+    category: 'expression',
+    controlType: 'toggle',
+    source: 'expression',
+    expressionName: e.name,
+  }));
+
+  const applied = applyKeyTxtEntriesToQuickActions({
+    quickActions: duaActions,
+    expressions: duaExpressions,
+    entries: parsedEntries,
+  });
+  assert.equal(applied.matchedCount, 6);
+  // Internal expressionName stays untouched while display label & hotkeyHint update cleanly
+  assert.equal(applied.quickActions[0].expressionName, 'F1');
+  assert.equal(applied.quickActions[0].hotkeyHint, 'Ctrl+F1');
+  assert.equal(resolveGimmickDisplayLabel(applied.quickActions[0], applied.displayLabels), '볼 붉히기');
+
+  // 4) Auto-mapping all 6 dialogue emotions (neutral, happy, sad, angry, shy, surprised)
+  const inferred = inferLive2dMoodBindingsFromLabels({
+    expressions: duaExpressions,
+    quickActions: applied.quickActions,
+    displayLabels: applied.displayLabels,
+    keyTxtEntries: parsedEntries,
+  });
+  assert.equal(inferred.shy?.expressionName, 'F1');
+  assert.equal(inferred.happy?.expressionName, 'F2');
+  assert.equal(inferred.sad?.expressionName, 'F3');
+  assert.equal(inferred.angry?.expressionName, 'F4');
+  assert.equal(inferred.surprised?.expressionName, 'F5');
+  assert.equal(inferred.neutral?.expressionName, 'F6');
+
+  // 5) Batch translation falls back cleanly to offline dictionary when LLM fails, and maps emotions
+  const xueyaExpressions = [
+    { name: '正常手关闭', file: '正常手关闭.exp3.json' },
+    { name: '脸红', file: '脸红.exp3.json' },
+    { name: '生气', file: '生气.exp3.json' },
+    { name: '哭泣', file: '哭泣.exp3.json' },
+    { name: '微笑', file: '微笑.exp3.json' },
+    { name: '惊讶', file: '惊讶.exp3.json' },
+  ];
+  const xueyaActions = xueyaExpressions.map((e) => ({
+    id: `exp-${e.name}`,
+    label: e.name,
+    originalLabel: e.name,
+    category: 'expression',
+    controlType: 'toggle',
+    source: 'expression',
+    expressionName: e.name,
+  }));
+  const translated = await translatePackGimmickLabels({
+    quickActions: xueyaActions,
+    expressions: xueyaExpressions,
+    llmChatFn: async () => {
+      throw new Error('offline test');
+    },
+  });
+  assert.equal(translated.usedLlm, false);
+  assert.equal(translated.displayLabels['exp-正常手关闭'], '기본 손 끄기');
+  assert.equal(translated.displayLabels['exp-脸红'], '볼 붉히기');
+  assert.equal(translated.moodBindings.shy?.expressionName, '脸红');
+  assert.equal(translated.moodBindings.angry?.expressionName, '生气');
+  assert.equal(translated.moodBindings.sad?.expressionName, '哭泣');
+  assert.equal(translated.moodBindings.happy?.expressionName, '微笑');
+  assert.equal(translated.moodBindings.surprised?.expressionName, '惊讶');
+
+  // 6) In-zip key.txt auto-discovery inside parseLive2dZipBytes
+  const zipWithKeyTxt = zipSync({
+    'dua/dua/Dua.model3.json': utf8Bytes(
+      JSON.stringify({
+        Version: 3,
+        FileReferences: { Moc: 'Dua.moc3', Textures: ['tex.png'] },
+      })
+    ),
+    'dua/dua/Dua.moc3': new Uint8Array([0x4d, 0x4f, 0x43, 0x33, 1, 2]),
+    'dua/dua/tex.png': makeFakePngWithDimensions(512, 512, 16),
+    'dua/dua/F1.exp3.json': utf8Bytes('{"Type":"Live2D Expression","Parameters":[]}'),
+    'dua/dua/key.txt': utf8Bytes('Ctrl+F1脸红'),
+  });
+  const parsedWithKeyTxt = parseLive2dZipBytes(zipWithKeyTxt);
+  assert.deepEqual(parsedWithKeyTxt.metadata.detectedKeyTxtFiles, ['dua/dua/key.txt']);
+  assert.equal(parsedWithKeyTxt.metadata.suggestedGimmickLabels?.['exp-F1'], '볼 붉히기');
+  assert.equal(parsedWithKeyTxt.suggestedMoodBindings.shy?.expressionName, 'F1');
+});
+
+test('v1.3.3 regression 5: top speech bubble framing headroom lowers fitScale and shifts initial camera Y downward', () => {
+  const canvasInfo = {
+    CanvasWidth: 2000,
+    CanvasHeight: 3000,
+    CanvasOriginX: 1000,
+    CanvasOriginY: 1500,
+    PixelsPerUnit: 1000,
+  };
+  const noBubbleProj = computeLive2dProjection({
+    canvasInfo,
+    viewportWidth: 412,
+    viewportHeight: 800,
+    topSafeInsetRatio: 0,
+  });
+  const topBubbleProj = computeLive2dProjection({
+    canvasInfo,
+    viewportWidth: 412,
+    viewportHeight: 800,
+    topSafeInsetRatio: 0.22,
+  });
+
+  // Top speech bubble mode must reduce vertical fitScale and shift offsetY downward so head/face clear the bubble
+  assert.ok(topBubbleProj.scaleY < noBubbleProj.scaleY);
+  assert.ok(topBubbleProj.offsetY < noBubbleProj.offsetY);
+
+  // Top of the model (modelY = +1.5) must stay strictly below the bottom edge of the 22% top speech bubble (NDC = 1 - 0.44 = 0.56)
+  const modelTopNdc = 1.5 * topBubbleProj.scaleY + topBubbleProj.offsetY;
+  assert.ok(modelTopNdc < 0.56, `Model top (${modelTopNdc}) should sit cleanly below top bubble (0.56)`);
+
+  // User pinch-zoom & pan transform still shifts cleanly relative to the safe top framing
+  const zoomed = computeLive2dProjection({
+    canvasInfo,
+    viewportWidth: 412,
+    viewportHeight: 800,
+    topSafeInsetRatio: 0.22,
+    viewerTransform: { scale: 1.3, offsetX: 0.1, offsetY: -0.05 },
+  });
+  assert.ok(zoomed.scaleY > topBubbleProj.scaleY);
+  assert.ok(zoomed.offsetX > topBubbleProj.offsetX);
+  assert.ok(zoomed.offsetY > topBubbleProj.offsetY);
 });

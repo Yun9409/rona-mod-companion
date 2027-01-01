@@ -2,7 +2,7 @@
   "schemaVersion": "1.0",
   "id": "rona-mod-companion",
   "name": "동반자",
-  "version": "1.3.2",
+  "version": "1.3.3",
   "tagline": "아바타 · 비주얼 노벨 말풍선 스테이지",
   "description": "정적 표정 세트 · Live2D · Spine · VRM 아바타를 등록해 말풍선 스테이지로 대화하는 동반자 미니앱",
   "icon": "message-circle-heart",

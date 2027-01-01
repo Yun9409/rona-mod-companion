@@ -70,6 +70,7 @@ export interface CompanionPackManifest {
     live2dMeta?: Live2dPackMetadata;
     moodBindings?: Record<string, Live2dMoodBinding>;
     live2dQuickActions?: Live2dQuickAction[];
+    gimmickDisplayLabels?: Record<string, string>;
     viewerTransform?: AvatarViewerTransform;
     spineMeta?: SpinePackMetadata;
     spineMoodBindings?: Record<string, SpineMoodBinding>;
@@ -349,6 +350,7 @@ export async function exportAvatarPackToZipBytes(
       ...(pack.live2dMeta ? { live2dMeta: pack.live2dMeta } : {}),
       ...(pack.moodBindings ? { moodBindings: pack.moodBindings } : {}),
       ...(pack.live2dQuickActions ? { live2dQuickActions: pack.live2dQuickActions } : {}),
+      ...(pack.gimmickDisplayLabels ? { gimmickDisplayLabels: pack.gimmickDisplayLabels } : {}),
       ...(pack.viewerTransform ? { viewerTransform: pack.viewerTransform } : {}),
       ...(pack.spineMeta ? { spineMeta: pack.spineMeta } : {}),
       ...(pack.spineMoodBindings ? { spineMoodBindings: pack.spineMoodBindings } : {}),
@@ -610,6 +612,7 @@ export async function importAvatarPackFromZipBytes(
       ...(live2dMeta ? { live2dMeta } : {}),
       ...(moodBindings ? { moodBindings } : {}),
       ...(manifest.pack.live2dQuickActions ? { live2dQuickActions: manifest.pack.live2dQuickActions } : {}),
+      ...(manifest.pack.gimmickDisplayLabels ? { gimmickDisplayLabels: manifest.pack.gimmickDisplayLabels } : {}),
       ...(manifest.pack.viewerTransform ? { viewerTransform: manifest.pack.viewerTransform } : {}),
       ...(spineMeta ? { spineMeta } : {}),
       ...(spineMoodBindings ? { spineMoodBindings } : {}),

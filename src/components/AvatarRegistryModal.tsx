@@ -4,13 +4,16 @@ import {
   Box,
   Check,
   Download,
+  FileText,
   FolderArchive,
   HardDrive,
   Image as ImageIcon,
   ImagePlus,
+  Languages,
   Layers,
   Loader2,
   PackageOpen,
+  Pencil,
   Plus,
   RotateCcw,
   SlidersHorizontal,
@@ -38,6 +41,16 @@ import {
   triggerAvatarPackDownload,
 } from '../services/avatarPackTransfer.ts';
 import { getCompanionStorage } from '../services/companionStorage.ts';
+import {
+  applyKeyTxtEntriesToQuickActions,
+  decodeKeyTxtBytes,
+  inferLive2dMoodBindingsFromLabels,
+  parseGimmickKeyTxt,
+  resolveExpressionDisplayLabel,
+  resolveGimmickDisplayLabel,
+  sanitizeGimmickDisplayLabel,
+  translatePackGimmickLabels,
+} from '../services/gimmickLabelService.ts';
 import { generateExpressionVariant, resizeImageToSprite } from '../services/spriteGenerator.ts';
 import {
   analyzeArchiveTextureOptimization,
@@ -51,6 +64,7 @@ import {
   getMoodLabel,
   type AvatarPackRecord,
   type AvatarType,
+  type CompanionLlmRuntime,
   type CubismCoreMeta,
   type Live2dMoodBinding,
   type Live2dQuickAction,
@@ -67,6 +81,7 @@ export interface AvatarRegistryModalProps {
   cubismCoreMeta: CubismCoreMeta | null;
   spineRuntimeMeta: SpineRuntimeMeta | null;
   storageSummary: StorageUsageSummary;
+  llmRuntime?: CompanionLlmRuntime;
   onClose: () => void;
   onSelectAvatar: (packId: string) => void;
   onPacksChanged: () => Promise<void>;
@@ -109,6 +124,7 @@ export const AvatarRegistryModal: React.FC<AvatarRegistryModalProps> = ({
   cubismCoreMeta,
   spineRuntimeMeta,
   storageSummary,
+  llmRuntime = 'auto',
   onClose,
   onSelectAvatar,
   onPacksChanged,
@@ -153,6 +169,9 @@ export const AvatarRegistryModal: React.FC<AvatarRegistryModalProps> = ({
     textureReport: TextureOptimizationReport;
   } | null>(null);
   const [quickActionsExpanded, setQuickActionsExpanded] = useState(false);
+  const [translatingGimmicks, setTranslatingGimmicks] = useState(false);
+  const [editingActionId, setEditingActionId] = useState<string | null>(null);
+  const [editingActionDraft, setEditingActionDraft] = useState('');
   const [customQuickParamId, setCustomQuickParamId] = useState('');
   const [customQuickLabel, setCustomQuickLabel] = useState('');
   const [customQuickControl, setCustomQuickControl] = useState<'toggle' | 'slider'>('toggle');
@@ -167,6 +186,7 @@ export const AvatarRegistryModal: React.FC<AvatarRegistryModalProps> = ({
   const vrmFileInputRef = useRef<HTMLInputElement | null>(null);
   const packImportInputRef = useRef<HTMLInputElement | null>(null);
   const live2dThumbInputRef = useRef<HTMLInputElement | null>(null);
+  const keyTxtInputRef = useRef<HTMLInputElement | null>(null);
 
   const editingPack = useMemo(
     () => packs.find((p) => p.id === editingPackId) ?? null,
@@ -665,7 +685,10 @@ export const AvatarRegistryModal: React.FC<AvatarRegistryModalProps> = ({
           live2dMeta: reparsed.metadata,
           moodBindings: reparsed.suggestedMoodBindings,
           live2dQuickActions: reparsed.metadata.quickActions ?? [],
+          gimmickDisplayLabels: reparsed.metadata.suggestedGimmickLabels ?? {},
         });
+        setEditingActionId(null);
+        setEditingActionDraft('');
         await onPacksChanged();
         onToast('표정·모션 매핑과 자동 빠른 액션을 초기값으로 복원했습니다.', 'success');
       } catch (err) {
@@ -673,6 +696,154 @@ export const AvatarRegistryModal: React.FC<AvatarRegistryModalProps> = ({
       }
     },
     [storage, onPacksChanged, onToast]
+  );
+
+  const handleTranslateLive2dGimmicks = useCallback(
+    async (pack: AvatarPackRecord) => {
+      if (!pack.live2dMeta || translatingGimmicks) return;
+      setTranslatingGimmicks(true);
+      try {
+        const actions = pack.live2dQuickActions ?? pack.live2dMeta.quickActions ?? [];
+        const res = await translatePackGimmickLabels({
+          quickActions: actions,
+          expressions: pack.live2dMeta.expressions,
+          motionGroups: pack.live2dMeta.motionGroups,
+          existingLabels: pack.gimmickDisplayLabels,
+          existingBindings: pack.moodBindings,
+          keyTxtEntries: pack.live2dMeta.keyTxtEntries,
+          runtime: llmRuntime,
+        });
+        await storage.updateAvatarPackMeta(pack.id, {
+          gimmickDisplayLabels: res.displayLabels,
+          moodBindings: res.moodBindings,
+        });
+        await onPacksChanged();
+        const mappedMoodCount = Object.values(res.moodBindings).filter(
+          (b) => Boolean(b?.expressionName || b?.motionGroup)
+        ).length;
+        const modeLabel = res.usedLlm ? 'AI 일괄 번역' : '오프라인 사전 번역';
+        onToast(
+          `${modeLabel}으로 기믹 ${res.translatedCount}개 표시명을 반영하고 대화 감정 ${mappedMoodCount}종을 자동 매핑했습니다.`,
+          'success'
+        );
+      } catch (err) {
+        onToast(err instanceof Error ? err.message : '기믹 이름 번역에 실패했습니다.', 'error');
+      } finally {
+        setTranslatingGimmicks(false);
+      }
+    },
+    [translatingGimmicks, llmRuntime, storage, onPacksChanged, onToast]
+  );
+
+  const handleImportKeyTxtFile = useCallback(
+    async (e: React.ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      e.target.value = '';
+      if (!file || !editingPack || editingPack.avatarType !== 'live2d' || !editingPack.live2dMeta) {
+        return;
+      }
+      try {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        const text = decodeKeyTxtBytes(bytes);
+        const entries = parseGimmickKeyTxt(text, file.name);
+        if (entries.length === 0) {
+          onToast('단축키 설명 파일에서 인식 가능한 항목을 찾지 못했습니다.', 'warning');
+          return;
+        }
+        const actions =
+          editingPack.live2dQuickActions ?? editingPack.live2dMeta.quickActions ?? [];
+        const applied = applyKeyTxtEntriesToQuickActions({
+          quickActions: actions,
+          expressions: editingPack.live2dMeta.expressions,
+          entries,
+          existingLabels: editingPack.gimmickDisplayLabels,
+        });
+        const nextBindings = inferLive2dMoodBindingsFromLabels({
+          expressions: editingPack.live2dMeta.expressions,
+          motionGroups: editingPack.live2dMeta.motionGroups,
+          quickActions: applied.quickActions,
+          displayLabels: applied.displayLabels,
+          keyTxtEntries: entries,
+          existingBindings: editingPack.moodBindings,
+          overwriteExisting: false,
+        });
+        await storage.updateAvatarPackMeta(editingPack.id, {
+          live2dQuickActions: applied.quickActions,
+          gimmickDisplayLabels: applied.displayLabels,
+          moodBindings: nextBindings,
+        });
+        await onPacksChanged();
+        const mappedMoodCount = Object.values(nextBindings).filter(
+          (b) => Boolean(b?.expressionName || b?.motionGroup)
+        ).length;
+        onToast(
+          `'${file.name}'에서 ${entries.length}건 해석 · ${applied.matchedCount}개 기믹과 감정 ${mappedMoodCount}종에 반영했습니다.`,
+          'success'
+        );
+      } catch (err) {
+        onToast(
+          err instanceof Error ? err.message : '단축키 설명 파일을 불러오지 못했습니다.',
+          'error'
+        );
+      }
+    },
+    [editingPack, storage, onPacksChanged, onToast]
+  );
+
+  const handleSaveInlineGimmickLabel = useCallback(
+    async (pack: AvatarPackRecord, action: Live2dQuickAction, nextRaw: string) => {
+      const cleaned = sanitizeGimmickDisplayLabel(nextRaw);
+      if (!cleaned) {
+        onToast('표시 이름을 입력해 주세요.', 'warning');
+        return;
+      }
+      const nextLabels: Record<string, string> = {
+        ...pack.gimmickDisplayLabels,
+        [action.id]: cleaned,
+      };
+      if (action.expressionName) {
+        nextLabels[`expr:${action.expressionName}`] = cleaned;
+      }
+      const nextBindings = pack.live2dMeta
+        ? inferLive2dMoodBindingsFromLabels({
+            expressions: pack.live2dMeta.expressions,
+            motionGroups: pack.live2dMeta.motionGroups,
+            quickActions: pack.live2dQuickActions ?? pack.live2dMeta.quickActions ?? [],
+            displayLabels: nextLabels,
+            existingBindings: pack.moodBindings,
+            overwriteExisting: false,
+          })
+        : pack.moodBindings;
+      await storage.updateAvatarPackMeta(pack.id, {
+        gimmickDisplayLabels: nextLabels,
+        ...(nextBindings ? { moodBindings: nextBindings } : {}),
+      });
+      setEditingActionId(null);
+      setEditingActionDraft('');
+      await onPacksChanged();
+      onToast(`'${cleaned}' 표시 이름을 저장했습니다.`, 'success');
+    },
+    [storage, onPacksChanged, onToast]
+  );
+
+  const handleResetInlineGimmickLabel = useCallback(
+    async (pack: AvatarPackRecord, action: Live2dQuickAction) => {
+      const nextLabels: Record<string, string> = { ...pack.gimmickDisplayLabels };
+      delete nextLabels[action.id];
+      if (action.expressionName) {
+        delete nextLabels[`expr:${action.expressionName}`];
+      }
+      await storage.updateAvatarPackMeta(pack.id, {
+        gimmickDisplayLabels: nextLabels,
+      });
+      if (editingActionId === action.id) {
+        setEditingActionId(null);
+        setEditingActionDraft('');
+      }
+      await onPacksChanged();
+      onToast(`'${action.originalLabel ?? action.label}' 원본 표시 이름으로 되돌렸습니다.`, 'info');
+    },
+    [editingActionId, storage, onPacksChanged, onToast]
   );
 
   const handleUpdateLive2dQuickActions = useCallback(
@@ -1027,6 +1198,13 @@ export const AvatarRegistryModal: React.FC<AvatarRegistryModalProps> = ({
           accept="image/png,image/webp,image/jpeg"
           className="hidden"
           onChange={handleUploadLive2dThumb}
+        />
+        <input
+          ref={keyTxtInputRef}
+          type="file"
+          accept=".txt,text/plain"
+          className="hidden"
+          onChange={handleImportKeyTxtFile}
         />
 
         {/* Header */}
@@ -1989,11 +2167,22 @@ export const AvatarRegistryModal: React.FC<AvatarRegistryModalProps> = ({
                           className="kora-input text-xs"
                         >
                           <option value="">표정 파일 선택 안 함</option>
-                          {editingPack.live2dMeta?.expressions.map((expr) => (
-                            <option key={expr.name} value={expr.name}>
-                              표정: {expr.name}
-                            </option>
-                          ))}
+                          {editingPack.live2dMeta?.expressions.map((expr) => {
+                            const displayExpr = resolveExpressionDisplayLabel(
+                              expr.name,
+                              editingPack.live2dQuickActions ?? editingPack.live2dMeta?.quickActions,
+                              editingPack.gimmickDisplayLabels
+                            );
+                            const optionLabel =
+                              displayExpr !== expr.name
+                                ? `${displayExpr} · ${expr.name}`
+                                : expr.name;
+                            return (
+                              <option key={expr.name} value={expr.name}>
+                                표정: {optionLabel}
+                              </option>
+                            );
+                          })}
                         </select>
 
                         <select
@@ -2033,6 +2222,40 @@ export const AvatarRegistryModal: React.FC<AvatarRegistryModalProps> = ({
                     </span>
                   </div>
 
+                  {/* Korean display label translation & external key.txt import toolbar */}
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <button
+                      type="button"
+                      data-translate-gimmicks-btn="true"
+                      disabled={translatingGimmicks}
+                      onClick={() => void handleTranslateLive2dGimmicks(editingPack)}
+                      className="kora-btn-primary inline-flex items-center justify-center gap-1.5 rounded-xl px-3 text-xs"
+                    >
+                      {translatingGimmicks ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : (
+                        <Languages className="h-4 w-4" />
+                      )}
+                      {translatingGimmicks ? '기믹 이름 번역 중...' : '기믹 이름 한국어 번역'}
+                    </button>
+                    <button
+                      type="button"
+                      data-import-keytxt-btn="true"
+                      onClick={() => keyTxtInputRef.current?.click()}
+                      className="kora-btn-tonal inline-flex items-center justify-center gap-1.5 rounded-xl px-3 text-xs"
+                    >
+                      <FileText className="h-4 w-4" />
+                      단축키 설명 .txt 가져오기
+                    </button>
+                  </div>
+
+                  {editingPack.live2dMeta.detectedKeyTxtFiles &&
+                    editingPack.live2dMeta.detectedKeyTxtFiles.length > 0 && (
+                      <p className="text-xs tabular-nums" style={{ color: 'var(--kora-text-muted)' }}>
+                        압축 내 단축키 설명 자동 반영 · {editingPack.live2dMeta.detectedKeyTxtFiles.length}개 파일
+                      </p>
+                    )}
+
                   {(() => {
                     const allQuick =
                       editingPack.live2dQuickActions ?? editingPack.live2dMeta.quickActions ?? [];
@@ -2047,44 +2270,143 @@ export const AvatarRegistryModal: React.FC<AvatarRegistryModalProps> = ({
                     return (
                       <div className="flex flex-col gap-2">
                         <div className="grid max-h-72 grid-cols-1 gap-2 overflow-y-auto pr-0.5 sm:grid-cols-2">
-                          {visibleQuick.map((act) => (
-                            <div
-                              key={act.id}
-                              className="flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs"
-                              style={{
-                                backgroundColor: 'var(--kora-surface-1)',
-                                borderColor: 'var(--kora-border)',
-                              }}
-                            >
-                              <div className="min-w-0 flex-1">
-                                <p className="truncate font-semibold" style={{ color: 'var(--kora-text)' }}>
-                                  {act.label}
-                                </p>
-                                <p className="truncate" style={{ color: 'var(--kora-text-muted)' }}>
-                                  {act.controlType === 'slider'
-                                    ? '슬라이더'
-                                    : act.controlType === 'trigger'
-                                      ? '모션 실행'
-                                      : '토글'}
-                                  {act.parameterId ? ` · ${act.parameterId}` : ''}
-                                  {act.hotkeyHint ? ` · ${act.hotkeyHint}` : ''}
-                                </p>
-                              </div>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  void handleUpdateLive2dQuickActions(
-                                    editingPack,
-                                    allQuick.filter((item) => item.id !== act.id)
-                                  );
+                          {visibleQuick.map((act) => {
+                            const displayLabel = resolveGimmickDisplayLabel(
+                              act,
+                              editingPack.gimmickDisplayLabels
+                            );
+                            const rawLabel = act.originalLabel ?? act.label;
+                            const isCustomized = Boolean(
+                              editingPack.gimmickDisplayLabels?.[act.id] &&
+                                editingPack.gimmickDisplayLabels[act.id] !== rawLabel
+                            );
+                            const isInlineEditing = editingActionId === act.id;
+
+                            return (
+                              <div
+                                key={act.id}
+                                data-gimmick-row={act.id}
+                                className="flex flex-col gap-2 rounded-xl border px-3 py-2 text-xs"
+                                style={{
+                                  backgroundColor: 'var(--kora-surface-1)',
+                                  borderColor: 'var(--kora-border)',
                                 }}
-                                className="touch-target rounded-lg kora-btn-danger-soft"
-                                aria-label={`${act.label} 빠른 액션 제거`}
                               >
-                                <Trash2 className="h-4 w-4" />
-                              </button>
-                            </div>
-                          ))}
+                                {isInlineEditing ? (
+                                  <div className="flex items-center gap-1.5">
+                                    <input
+                                      type="text"
+                                      data-inline-gimmick-input="true"
+                                      aria-label="기믹 표시 이름 입력"
+                                      value={editingActionDraft}
+                                      onChange={(e) => setEditingActionDraft(e.target.value)}
+                                      onKeyDown={(e) => {
+                                        if (e.key === 'Enter') {
+                                          e.preventDefault();
+                                          void handleSaveInlineGimmickLabel(
+                                            editingPack,
+                                            act,
+                                            editingActionDraft
+                                          );
+                                        } else if (e.key === 'Escape') {
+                                          setEditingActionId(null);
+                                          setEditingActionDraft('');
+                                        }
+                                      }}
+                                      className="kora-input min-w-0 flex-1 text-xs"
+                                      placeholder="한국어 표시 이름"
+                                    />
+                                    <button
+                                      type="button"
+                                      data-inline-gimmick-save="true"
+                                      onClick={() =>
+                                        void handleSaveInlineGimmickLabel(
+                                          editingPack,
+                                          act,
+                                          editingActionDraft
+                                        )
+                                      }
+                                      className="touch-target shrink-0 rounded-lg kora-btn-primary"
+                                      aria-label="표시 이름 저장"
+                                    >
+                                      <Check className="h-4 w-4" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setEditingActionId(null);
+                                        setEditingActionDraft('');
+                                      }}
+                                      className="touch-target shrink-0 rounded-lg kora-btn-glass"
+                                      aria-label="표시 이름 수정 취소"
+                                    >
+                                      <X className="h-4 w-4" />
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <div className="flex items-center justify-between gap-2">
+                                    <div className="min-w-0 flex-1">
+                                      <p className="truncate font-semibold" style={{ color: 'var(--kora-text)' }}>
+                                        {displayLabel}
+                                      </p>
+                                      <p className="truncate" style={{ color: 'var(--kora-text-muted)' }}>
+                                        {act.controlType === 'slider'
+                                          ? '슬라이더'
+                                          : act.controlType === 'trigger'
+                                            ? '모션 실행'
+                                            : '토글'}
+                                        {isCustomized ? ` · ${rawLabel}` : ''}
+                                        {act.parameterId ? ` · ${act.parameterId}` : ''}
+                                        {act.hotkeyHint ? ` · ${act.hotkeyHint}` : ''}
+                                      </p>
+                                    </div>
+                                    <div className="flex shrink-0 items-center gap-1">
+                                      <button
+                                        type="button"
+                                        data-edit-gimmick-btn={act.id}
+                                        onClick={() => {
+                                          setEditingActionId(act.id);
+                                          setEditingActionDraft(displayLabel);
+                                        }}
+                                        className="touch-target rounded-lg kora-btn-glass"
+                                        aria-label={`${displayLabel} 표시 이름 수정`}
+                                        title="표시 이름 수정"
+                                      >
+                                        <Pencil className="h-4 w-4" />
+                                      </button>
+                                      {isCustomized && (
+                                        <button
+                                          type="button"
+                                          data-reset-gimmick-btn={act.id}
+                                          onClick={() =>
+                                            void handleResetInlineGimmickLabel(editingPack, act)
+                                          }
+                                          className="touch-target rounded-lg kora-btn-glass"
+                                          aria-label={`${displayLabel} 이름 초기화`}
+                                          title="원본 이름 복원"
+                                        >
+                                          <RotateCcw className="h-4 w-4" />
+                                        </button>
+                                      )}
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          void handleUpdateLive2dQuickActions(
+                                            editingPack,
+                                            allQuick.filter((item) => item.id !== act.id)
+                                          );
+                                        }}
+                                        className="touch-target rounded-lg kora-btn-danger-soft"
+                                        aria-label={`${displayLabel} 빠른 액션 제거`}
+                                      >
+                                        <Trash2 className="h-4 w-4" />
+                                      </button>
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
                         </div>
                         {allQuick.length > 8 && (
                           <button

@@ -23,7 +23,9 @@ import {
   type AvatarTouchReaction,
 } from '../avatars/avatarAdapter.ts';
 import { createAvatarAdapter } from '../avatars/avatarFactory.ts';
+import { normalizeVtsInitialViewerTransform } from '../avatars/vtsPackParser.ts';
 import { getCompanionStorage } from '../services/companionStorage.ts';
+import { resolveGimmickDisplayLabel } from '../services/gimmickLabelService.ts';
 import {
   SILENT_LIP_SYNC_FRAME,
   evaluateSpeechLipSyncCurve,
@@ -74,14 +76,12 @@ const DOUBLE_TAP_WINDOW_MS = 320;
 function getDefaultTransformForPack(pack: AvatarPackRecord | null): AvatarViewerTransform {
   const vtsInit = pack?.live2dMeta?.vtsMeta?.initialTransform;
   if (vtsInit) {
-    return clampViewerTransform({
-      scale: vtsInit.scale,
-      offsetX: vtsInit.x,
-      offsetY: vtsInit.y,
-    });
+    return clampViewerTransform(normalizeVtsInitialViewerTransform(vtsInit));
   }
   return { ...DEFAULT_AVATAR_VIEWER_TRANSFORM };
 }
+
+const DEFAULT_TOP_BUBBLE_SAFE_INSET_RATIO = 0.21;
 
 export const StageCanvas: React.FC<StageCanvasProps> = ({
   character,
@@ -112,6 +112,7 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
 }) => {
   const stageContainerRef = useRef<HTMLDivElement | null>(null);
   const avatarMountRef = useRef<HTMLDivElement | null>(null);
+  const topBubbleOverlayRef = useRef<HTMLDivElement | null>(null);
   const stageAudioInputRef = useRef<HTMLInputElement | null>(null);
   const adapterRef = useRef<AvatarAdapter | null>(null);
 
@@ -146,6 +147,12 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
   } | null>(null);
 
   const [runtimeStatus, setRuntimeStatus] = useState<AvatarRuntimeStatus>({ mode: 'empty' });
+  const [bannerDismissed, setBannerDismissed] = useState(false);
+  const [topSafeInsetRatio, setTopSafeInsetRatio] = useState<number>(() =>
+    !compactMode && settings.displayMode === 'bubble' ? DEFAULT_TOP_BUBBLE_SAFE_INSET_RATIO : 0
+  );
+  const topSafeInsetRatioRef = useRef<number>(topSafeInsetRatio);
+  topSafeInsetRatioRef.current = topSafeInsetRatio;
   const [typedLength, setTypedLength] = useState(0);
   const [touchReaction, setTouchReaction] = useState<AvatarTouchReaction | null>(null);
   const [panMode, setPanMode] = useState(false);
@@ -288,6 +295,47 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
     setTouchReaction(null);
   }, [dialogueQueue, queueIndex, isGenerating, character?.id, settings.touchReactionEnabled, clearTouchRevertTimer]);
 
+  // Measure top speech bubble height so Live2D framing reserves unobstructed headroom for head & face
+  useEffect(() => {
+    if (compactMode || settings.displayMode !== 'bubble') {
+      setTopSafeInsetRatio(0);
+      return;
+    }
+    const measure = () => {
+      const stageEl = stageContainerRef.current;
+      const bubbleEl = topBubbleOverlayRef.current;
+      if (!stageEl || !bubbleEl) {
+        setTopSafeInsetRatio(DEFAULT_TOP_BUBBLE_SAFE_INSET_RATIO);
+        return;
+      }
+      const stageRect = stageEl.getBoundingClientRect();
+      const bubbleRect = bubbleEl.getBoundingClientRect();
+      if (stageRect.height <= 0 || bubbleRect.height <= 0) {
+        setTopSafeInsetRatio(DEFAULT_TOP_BUBBLE_SAFE_INSET_RATIO);
+        return;
+      }
+      const occupiedBottom = Math.max(0, bubbleRect.bottom - stageRect.top + 8);
+      const ratio = Math.max(0.18, Math.min(0.32, occupiedBottom / stageRect.height));
+      setTopSafeInsetRatio(Number(ratio.toFixed(3)));
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(measure);
+    if (stageContainerRef.current) ro.observe(stageContainerRef.current);
+    if (topBubbleOverlayRef.current) ro.observe(topBubbleOverlayRef.current);
+    return () => ro.disconnect();
+  }, [compactMode, settings.displayMode, displayedText, innerThought, settings.showInnerThought]);
+
+  // Sync top safe inset ratio live to the mounted adapter
+  useEffect(() => {
+    adapterRef.current?.setTopSafeInsetRatio?.(topSafeInsetRatio);
+  }, [topSafeInsetRatio]);
+
+  // Reset banner dismissal whenever runtime status changes
+  useEffect(() => {
+    setBannerDismissed(false);
+  }, [runtimeStatus.mode, runtimeStatus.message, avatarPack?.id]);
+
   // Mount or remount adapter whenever avatar pack or runtime installation changes
   useEffect(() => {
     let cancelled = false;
@@ -313,8 +361,12 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
         readCubismCoreBytes: () => storage.readCubismCoreBytes(),
         readSpineRuntimeBytes: () => storage.readSpineRuntimeBytes(),
         settings,
+        topSafeInsetRatio: topSafeInsetRatioRef.current,
         onStatusChange: (nextStatus) => {
-          if (!cancelled) setRuntimeStatus(nextStatus);
+          if (!cancelled) {
+            setBannerDismissed(false);
+            setRuntimeStatus(nextStatus);
+          }
         },
       })
       .then((status) => {
@@ -322,12 +374,14 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
           adapter.dispose();
           return;
         }
+        setBannerDismissed(false);
         setRuntimeStatus(status);
         adapter.setMood(effectiveMood);
         adapter.setMoodIntensity?.(effectiveIntensity);
         adapter.setAutoBlink(settings.autoBlink);
         adapter.setIdleEyeMovement(settings.idleEyeMovement);
         adapter.setPhysicsEnabled?.(settings.physicsEnabled);
+        adapter.setTopSafeInsetRatio?.(topSafeInsetRatioRef.current);
         if (adapter.setViewerTransform) {
           adapter.setViewerTransform(viewerTransformRef.current);
           if (mountEl) mountEl.style.transform = '';
@@ -879,10 +933,14 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
             adapter.setQuickActionExpression?.(action.expressionName, nextActive);
           }
           if (action.parameterId) {
-            adapter.setQuickActionParameter?.(
-              action.parameterId,
-              nextActive ? (action.activeValue ?? 1) : null
-            );
+            if (adapter.toggleQuickActionParameter) {
+              adapter.toggleQuickActionParameter(action.parameterId, nextActive);
+            } else {
+              adapter.setQuickActionParameter?.(
+                action.parameterId,
+                nextActive ? (action.activeValue ?? 1) : null
+              );
+            }
           }
           return { ...prev, [action.id]: nextActive };
         });
@@ -979,12 +1037,13 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
         return false;
       }
       if (query) {
-        const hay = `${action.label} ${action.expressionName ?? ''} ${action.parameterId ?? ''}`.toLowerCase();
+        const displayLabel = resolveGimmickDisplayLabel(action, avatarPack?.gimmickDisplayLabels);
+        const hay = `${displayLabel} ${action.label} ${action.originalLabel ?? ''} ${action.expressionName ?? ''} ${action.parameterId ?? ''} ${action.hotkeyHint ?? ''}`.toLowerCase();
         return hay.includes(query);
       }
       return true;
     });
-  }, [quickActions, quickActionFilter, quickActionQuery]);
+  }, [quickActions, quickActionFilter, quickActionQuery, avatarPack?.gimmickDisplayLabels]);
 
   const activeToggleCount = Object.values(activeQuickToggles).filter(Boolean).length;
 
@@ -1022,27 +1081,63 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
         }}
       />
 
-      {/* Top status notices (Cubism Core / Spine Runtime banner or fallback message) */}
+      {/* Top status notices (Cubism Core / Spine Runtime / WebGL fallback & blank-frame diagnostic banner) */}
       {!compactMode &&
+        !bannerDismissed &&
         (runtimeStatus.needsCubismCore ||
           runtimeStatus.needsSpineRuntime ||
           runtimeStatus.mode === 'reserved' ||
-          runtimeStatus.mode === 'error') && (
-          <div className="z-20 mx-3 mt-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl px-3.5 py-2.5 kora-glass-card">
-            <div className="flex min-w-0 flex-1 items-center gap-2 text-xs" style={{ color: 'var(--kora-warn-text)' }}>
-              <AlertCircle className="h-4 w-4 shrink-0" />
-              <span className="leading-snug">{runtimeStatus.message}</span>
+          runtimeStatus.mode === 'error' ||
+          (runtimeStatus.mode === 'fallback-thumbnail' && Boolean(runtimeStatus.message)) ||
+          (runtimeStatus.mode === 'ready' && Boolean(runtimeStatus.message))) && (
+          <div
+            role="status"
+            data-runtime-status-banner="true"
+            className="z-30 mx-3 mt-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl px-3.5 py-2.5 kora-glass-card"
+          >
+            <div
+              className="flex min-w-0 flex-1 items-start gap-2 text-xs"
+              style={{
+                color:
+                  runtimeStatus.mode === 'error'
+                    ? 'var(--kora-danger-text)'
+                    : 'var(--kora-warn-text)',
+              }}
+            >
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+              <span className="min-w-0 flex-1 break-words leading-snug">{runtimeStatus.message}</span>
             </div>
-            {(runtimeStatus.needsCubismCore || runtimeStatus.needsSpineRuntime) && (
+            <div className="flex shrink-0 items-center gap-1.5">
+              {(runtimeStatus.needsCubismCore || runtimeStatus.needsSpineRuntime) && (
+                <button
+                  type="button"
+                  onClick={onOpenSettings}
+                  className="kora-btn-tonal inline-flex items-center gap-1.5 rounded-xl px-3 text-xs"
+                >
+                  <Settings className="h-3.5 w-3.5" />
+                  {runtimeStatus.needsSpineRuntime ? '런타임 등록' : '코어 등록'}
+                </button>
+              )}
+              {!runtimeStatus.needsCubismCore &&
+                !runtimeStatus.needsSpineRuntime &&
+                (runtimeStatus.mode === 'error' || runtimeStatus.mode === 'fallback-thumbnail') && (
+                  <button
+                    type="button"
+                    onClick={onOpenAvatarRegistry}
+                    className="kora-btn-tonal inline-flex items-center gap-1.5 rounded-xl px-3 text-xs"
+                  >
+                    아바타 관리
+                  </button>
+                )}
               <button
                 type="button"
-                onClick={onOpenSettings}
-                className="kora-btn-tonal inline-flex items-center gap-1.5 rounded-xl px-3 text-xs"
+                onClick={() => setBannerDismissed(true)}
+                className="touch-target rounded-xl kora-btn-glass"
+                aria-label="알림 배너 닫기"
               >
-                <Settings className="h-3.5 w-3.5" />
-                {runtimeStatus.needsSpineRuntime ? '런타임 등록' : '코어 등록'}
+                <X className="h-4 w-4" />
               </button>
-            )}
+            </div>
           </div>
         )}
 
@@ -1241,16 +1336,25 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
                   .filter((a) => a.controlType !== 'slider')
                   .map((action) => {
                     const isOn = Boolean(activeQuickToggles[action.id]);
+                    const displayLabel = resolveGimmickDisplayLabel(
+                      action,
+                      avatarPack?.gimmickDisplayLabels
+                    );
                     return (
                       <button
                         key={action.id}
                         type="button"
                         onClick={() => handleTriggerQuickAction(action)}
+                        title={
+                          action.hotkeyHint
+                            ? `${displayLabel} · ${action.hotkeyHint}`
+                            : displayLabel
+                        }
                         className={`truncate rounded-xl px-3 text-xs ${
                           isOn ? 'kora-btn-primary' : 'kora-btn-glass'
                         }`}
                       >
-                        {action.label}
+                        {displayLabel}
                       </button>
                     );
                   })}
@@ -1270,11 +1374,15 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
                 const min = action.minValue ?? 0;
                 const max = action.maxValue ?? 1;
                 const val = quickSliderValues[action.id] ?? action.defaultValue ?? min;
+                const displayLabel = resolveGimmickDisplayLabel(
+                  action,
+                  avatarPack?.gimmickDisplayLabels
+                );
                 return (
                   <div key={action.id} className="flex flex-col gap-1 rounded-xl border px-3 py-2" style={{ borderColor: 'var(--kora-border)' }}>
                     <div className="flex items-center justify-between text-xs">
                       <span className="truncate font-semibold" style={{ color: 'var(--kora-text)' }}>
-                        {action.label}
+                        {displayLabel}
                       </span>
                       <span className="tabular-nums font-semibold" style={{ color: 'var(--kora-accent-text)' }}>
                         {val.toFixed(2)}
@@ -1282,7 +1390,7 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
                     </div>
                     <input
                       type="range"
-                      aria-label={action.label}
+                      aria-label={displayLabel}
                       min={min}
                       max={max}
                       step={0.05}
@@ -1387,7 +1495,11 @@ export const StageCanvas: React.FC<StageCanvasProps> = ({
 
         {/* Mode 1: Speech Bubble overlay */}
         {!compactMode && settings.displayMode === 'bubble' && (displayedText || showThought) && (
-          <div className="pointer-events-none absolute inset-x-0 top-3 z-20 flex flex-col items-center gap-2 px-3 sm:top-5 sm:px-6">
+          <div
+            ref={topBubbleOverlayRef}
+            data-top-dialogue-bubble="true"
+            className="pointer-events-none absolute inset-x-0 top-3 z-20 flex flex-col items-center gap-2 px-3 sm:top-5 sm:px-6"
+          >
             {showThought && innerThought && (
               <div
                 className="pointer-events-auto max-w-md rounded-2xl border border-dashed px-3.5 py-2 text-xs leading-relaxed shadow-sm"

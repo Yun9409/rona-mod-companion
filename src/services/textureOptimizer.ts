@@ -350,9 +350,81 @@ export function inspectLive2dZipTextureReport(
 }
 
 /**
+ * Checks whether a 2D canvas contains any visible non-zero alpha pixels.
+ * Uses a downsampled probe canvas plus sparse direct strip reads so Chromium/WebView
+ * silent blank `createImageBitmap` outputs on 8K PNGs are caught immediately.
+ */
+function canvasHasVisiblePixels(canvas: HTMLCanvasElement, ctx: CanvasRenderingContext2D): boolean {
+  const w = canvas.width;
+  const h = canvas.height;
+  if (w <= 0 || h <= 0) return false;
+
+  try {
+    // 1) Fast downsampled 64x64 probe across the entire texture
+    const probeSize = Math.min(64, Math.max(8, Math.min(w, h)));
+    const probe = document.createElement('canvas');
+    probe.width = probeSize;
+    probe.height = probeSize;
+    const probeCtx = probe.getContext('2d', { willReadFrequently: true });
+    if (probeCtx) {
+      probeCtx.clearRect(0, 0, probeSize, probeSize);
+      probeCtx.drawImage(canvas, 0, 0, probeSize, probeSize);
+      const data = probeCtx.getImageData(0, 0, probeSize, probeSize).data;
+      probe.width = 0;
+      probe.height = 0;
+      for (let i = 3; i < data.length; i += 4) {
+        if (data[i] > 0) return true;
+      }
+    }
+
+    // 2) Sparse direct row checks in case ultra-thin lines averaged down to 0
+    const sampleRows = 8;
+    for (let r = 0; r < sampleRows; r++) {
+      const y = Math.min(h - 1, Math.floor(((r + 0.5) / sampleRows) * h));
+      const rowData = ctx.getImageData(0, y, w, 1).data;
+      for (let i = 3; i < rowData.length; i += 4) {
+        if (rowData[i] > 0) return true;
+      }
+    }
+    return false;
+  } catch {
+    // If security/readback is blocked by a host wrapper, assume non-blank
+    return true;
+  }
+}
+
+async function decodeImageElementFromBlob(blob: Blob, labelPath: string): Promise<HTMLImageElement> {
+  const objectUrl = URL.createObjectURL(blob);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.decoding = 'async';
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error(`텍스처 이미지를 불러오지 못했습니다: ${labelPath}`));
+      el.src = objectUrl;
+    });
+    if (typeof img.decode === 'function') {
+      try {
+        await img.decode();
+      } catch {
+        // onload already succeeded
+      }
+    }
+    if (img.naturalWidth <= 0 || img.naturalHeight <= 0) {
+      throw new Error(`텍스처 이미지 크기가 올바르지 않습니다: ${labelPath}`);
+    }
+    return img;
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
+/**
  * Memory-safe browser Canvas resizer designed for mobile WebViews & 8K (8192px) textures:
- * Uses createImageBitmap(..., { resizeWidth, resizeHeight }) first to avoid allocating
- * full 256MB uncompressed 8192x8192 RGBA bitmaps, and explicitly releases bitmap & canvas memory.
+ * 1) Tries createImageBitmap(..., { resizeWidth, resizeHeight }) first to minimize peak RAM
+ * 2) Verifies the rendered canvas is NOT silently blank/transparent (Chromium 8K WebView bug)
+ * 3) Falls back cleanly to HTMLImageElement (`Image`) decode -> canvas drawImage, and verifies
+ *    non-empty encoded output bytes & header dimensions.
  */
 async function defaultBrowserCanvasResize(input: TextureResizeInput): Promise<TextureResizeOutput> {
   if (typeof document === 'undefined') {
@@ -374,56 +446,114 @@ async function defaultBrowserCanvasResize(input: TextureResizeInput): Promise<Te
   }
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
-  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.globalAlpha = 1;
 
   let bitmap: ImageBitmap | null = null;
-  let objectUrl: string | null = null;
+  let renderedVisible = false;
+
   try {
+    // Stage 1: Fast memory-saving resized ImageBitmap
     if (typeof createImageBitmap === 'function') {
       try {
         bitmap = await createImageBitmap(blob, {
           resizeWidth: input.targetWidth,
           resizeHeight: input.targetHeight,
           resizeQuality: 'high',
+          premultiplyAlpha: 'none',
         });
       } catch {
-        // Fallback for browsers that reject resize options on createImageBitmap
+        try {
+          bitmap = await createImageBitmap(blob, {
+            resizeWidth: input.targetWidth,
+            resizeHeight: input.targetHeight,
+            resizeQuality: 'high',
+          });
+        } catch {
+          bitmap = null;
+        }
+      }
+
+      if (bitmap && bitmap.width > 0 && bitmap.height > 0) {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+        renderedVisible = canvasHasVisiblePixels(canvas, ctx);
+      }
+      bitmap?.close();
+      bitmap = null;
+    }
+
+    // Stage 2: Safe HTMLImageElement fallback when createImageBitmap fails or outputs a blank frame
+    if (!renderedVisible && typeof Image !== 'undefined') {
+      const img = await decodeImageElementFromBlob(blob, input.path);
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      renderedVisible = canvasHasVisiblePixels(canvas, ctx);
+    }
+
+    // Stage 3: Last-resort unresized createImageBitmap fallback
+    if (!renderedVisible && typeof createImageBitmap === 'function') {
+      try {
+        bitmap = await createImageBitmap(blob);
+        if (bitmap.width > 0 && bitmap.height > 0) {
+          ctx.clearRect(0, 0, canvas.width, canvas.height);
+          ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+          renderedVisible = canvasHasVisiblePixels(canvas, ctx);
+        }
+      } catch {
+        // Keep current canvas state
+      } finally {
+        bitmap?.close();
         bitmap = null;
       }
     }
 
-    if (bitmap) {
-      ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-    } else if (typeof Image !== 'undefined') {
-      objectUrl = URL.createObjectURL(blob);
-      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-        const el = new Image();
-        el.onload = () => resolve(el);
-        el.onerror = () => reject(new Error(`텍스처 이미지를 불러오지 못했습니다: ${input.path}`));
-        el.src = objectUrl!;
-      });
-      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-    } else {
+    if (!renderedVisible && typeof Image === 'undefined' && typeof createImageBitmap !== 'function') {
       throw new Error('이미지 디코딩 API를 사용할 수 없는 환경입니다.');
     }
 
-    const outBlob = await new Promise<Blob>((resolve, reject) => {
+    let finalFormat: 'image/png' | 'image/webp' = input.format;
+    let outBlob = await new Promise<Blob | null>((resolve) => {
       canvas.toBlob(
-        (b) => (b ? resolve(b) : reject(new Error('최적화 이미지 인코딩에 실패했습니다.'))),
+        (b) => resolve(b),
         input.format,
         input.format === 'image/webp' ? input.quality : undefined
       );
     });
+
+    // If WebP encoding is unsupported or returned empty, safely fall back to PNG
+    if ((!outBlob || outBlob.size === 0) && input.format === 'image/webp') {
+      finalFormat = 'image/png';
+      outBlob = await new Promise<Blob | null>((resolve) => {
+        canvas.toBlob((b) => resolve(b), 'image/png');
+      });
+    }
+
+    if (!outBlob || outBlob.size === 0) {
+      throw new Error(`최적화 이미지 인코딩에 실패했습니다: ${input.path}`);
+    }
+
     const outBytes = new Uint8Array(await outBlob.arrayBuffer());
+    if (outBytes.byteLength === 0) {
+      throw new Error(`최적화 이미지 출력이 비어 있습니다: ${input.path}`);
+    }
+
+    // Verify encoded header format & dimensions match canvas output
+    const outDims = readImageDimensions(outBytes);
+    if (!outDims || outDims.width <= 0 || outDims.height <= 0) {
+      throw new Error(`최적화 이미지 헤더 검증에 실패했습니다: ${input.path}`);
+    }
+    const actualMime: 'image/png' | 'image/webp' =
+      outDims.format === 'webp' ? 'image/webp' : 'image/png';
+
     return {
       bytes: outBytes,
-      mimeType: input.format,
-      width: input.targetWidth,
-      height: input.targetHeight,
+      mimeType: actualMime || finalFormat,
+      width: outDims.width,
+      height: outDims.height,
     };
   } finally {
     bitmap?.close();
-    if (objectUrl) URL.revokeObjectURL(objectUrl);
     canvas.width = 0;
     canvas.height = 0;
   }
@@ -437,7 +567,37 @@ function replaceImageExtension(filePath: string, format: 'image/png' | 'image/we
   return `${filePath}${ext}`;
 }
 
-function rewriteModel3Textures(
+function tryDecodeUriPath(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
+function toRelativeUnderBaseDir(fullPath: string, baseDir: string): string {
+  const normFull = normalizeLive2dArchivePath(fullPath);
+  const normBase = normalizeLive2dArchivePath(baseDir);
+  if (!normBase) return normFull;
+
+  const fullParts = normFull.split('/');
+  const baseParts = normBase.split('/');
+  if (fullParts.length > baseParts.length) {
+    let prefixMatch = true;
+    for (let i = 0; i < baseParts.length; i++) {
+      if (fullParts[i].toLowerCase() !== baseParts[i].toLowerCase()) {
+        prefixMatch = false;
+        break;
+      }
+    }
+    if (prefixMatch) {
+      return fullParts.slice(baseParts.length).join('/');
+    }
+  }
+  return normFull;
+}
+
+export function rewriteModel3Textures(
   rawBytes: Uint8Array,
   modelPath: string,
   renamedMap: Map<string, string>
@@ -453,23 +613,80 @@ function rewriteModel3Textures(
     const baseDir = normModelPath.includes('/')
       ? normModelPath.slice(0, normModelPath.lastIndexOf('/'))
       : '';
+    const basePrefixLower = baseDir ? `${baseDir.toLowerCase()}/` : '';
+
+    // Pre-build normalized lowercase lookup & scoped entries for suffix/basename resolution
+    const normalizedLookup = new Map<string, string>();
+    const uniqueEntries: Array<{ fromLower: string; to: string }> = [];
+    const seenFrom = new Set<string>();
+    for (const [fromRaw, toRaw] of renamedMap.entries()) {
+      const fromNorm = normalizeLive2dArchivePath(fromRaw);
+      const toNorm = normalizeLive2dArchivePath(toRaw);
+      if (!fromNorm || !toNorm) continue;
+      normalizedLookup.set(fromNorm, toNorm);
+      normalizedLookup.set(fromNorm.toLowerCase(), toNorm);
+      const low = fromNorm.toLowerCase();
+      if (!seenFrom.has(low)) {
+        seenFrom.add(low);
+        uniqueEntries.push({ fromLower: low, to: toNorm });
+      }
+    }
+
     let changed = false;
 
     json.FileReferences!.Textures = textures.map((rel) => {
       if (typeof rel !== 'string') return rel;
       const cleanRel = normalizeLive2dArchivePath(rel);
+      const decodedRel = normalizeLive2dArchivePath(tryDecodeUriPath(rel));
       const fullCandidate = baseDir ? normalizeLive2dArchivePath(`${baseDir}/${cleanRel}`) : cleanRel;
-      const renamedFull =
-        renamedMap.get(fullCandidate) ??
-        renamedMap.get(fullCandidate.toLowerCase()) ??
-        renamedMap.get(cleanRel) ??
-        renamedMap.get(cleanRel.toLowerCase());
-      if (!renamedFull) return rel;
-      changed = true;
-      if (baseDir && renamedFull.toLowerCase().startsWith(`${baseDir.toLowerCase()}/`)) {
-        return renamedFull.slice(baseDir.length + 1);
+      const fullDecodedCandidate = baseDir
+        ? normalizeLive2dArchivePath(`${baseDir}/${decodedRel}`)
+        : decodedRel;
+
+      let renamedFull =
+        normalizedLookup.get(fullCandidate) ??
+        normalizedLookup.get(fullCandidate.toLowerCase()) ??
+        normalizedLookup.get(fullDecodedCandidate) ??
+        normalizedLookup.get(fullDecodedCandidate.toLowerCase()) ??
+        normalizedLookup.get(cleanRel) ??
+        normalizedLookup.get(cleanRel.toLowerCase()) ??
+        normalizedLookup.get(decodedRel) ??
+        normalizedLookup.get(decodedRel.toLowerCase());
+
+      // Case-insensitive suffix match within model directory
+      if (!renamedFull && cleanRel) {
+        const relLower = cleanRel.toLowerCase();
+        const suffixHit = uniqueEntries.find(
+          (entry) =>
+            (!basePrefixLower || entry.fromLower.startsWith(basePrefixLower)) &&
+            (entry.fromLower === relLower || entry.fromLower.endsWith(`/${relLower}`))
+        );
+        if (suffixHit) {
+          renamedFull = suffixHit.to;
+        }
       }
-      return renamedFull;
+
+      // Unique basename fallback within model directory
+      if (!renamedFull && cleanRel) {
+        const relBase = cleanRel.split('/').pop()?.toLowerCase();
+        if (relBase) {
+          const baseHits = uniqueEntries.filter(
+            (entry) =>
+              (!basePrefixLower || entry.fromLower.startsWith(basePrefixLower)) &&
+              entry.fromLower.split('/').pop() === relBase
+          );
+          if (baseHits.length === 1) {
+            renamedFull = baseHits[0].to;
+          }
+        }
+      }
+
+      if (!renamedFull) return rel;
+      const nextRel = toRelativeUnderBaseDir(renamedFull, baseDir);
+      if (nextRel !== rel) {
+        changed = true;
+      }
+      return nextRel;
     });
 
     if (!changed) return rawBytes;
@@ -587,6 +804,11 @@ export async function optimizeLive2dZipTextures(
       quality,
     });
 
+    // Guard against empty/corrupted resize output
+    if (!result.bytes || result.bytes.byteLength === 0) {
+      throw new Error(`최적화된 텍스처 데이터가 비어 있습니다: ${job.cleanPath}`);
+    }
+
     // Guard: if we did not resize and re-encoded output is not smaller, keep original
     if (!job.resized && result.bytes.byteLength >= job.bytes.byteLength) {
       outEntries[job.cleanPath] = job.bytes;
@@ -611,11 +833,40 @@ export async function optimizeLive2dZipTextures(
     });
   }
 
-  // Update .model3.json texture paths if any texture changed extension (e.g. .png -> .webp)
+  // Update .model3.json texture paths if any texture changed extension or normalized casing
   if (renamedMap.size > 0) {
     for (const [entryPath, entryBytes] of Object.entries(outEntries)) {
       if (entryPath.toLowerCase().endsWith('.model3.json')) {
         outEntries[entryPath] = rewriteModel3Textures(entryBytes, entryPath, renamedMap);
+      }
+    }
+  }
+
+  // Immediate integrity verification via parseLive2dFromZipIndex so 0 missing textures are guaranteed
+  const hasModel3 = Object.keys(outEntries).some((p) => p.toLowerCase().endsWith('.model3.json'));
+  if (hasModel3) {
+    const verifyFiles = new Map<string, Uint8Array>();
+    const verifyRawMap = new Map<string, string>();
+    for (const [entryPath, entryBytes] of Object.entries(outEntries)) {
+      const norm = normalizeLive2dArchivePath(entryPath);
+      verifyFiles.set(norm, entryBytes);
+      verifyRawMap.set(norm, entryPath);
+    }
+    const verified = parseLive2dFromZipIndex(
+      {
+        files: verifyFiles,
+        rawPathByNormalized: verifyRawMap,
+        detectedEncoding: 'utf-8',
+      },
+      { modelJsonPath: options?.modelJsonPath }
+    );
+    if (verified.metadata.texturePaths.length === 0) {
+      throw new Error('최적화 후 유효한 텍스처 참조를 찾을 수 없습니다.');
+    }
+    for (const texPath of verified.metadata.texturePaths) {
+      const data = verifyFiles.get(texPath);
+      if (!data || data.byteLength === 0) {
+        throw new Error(`최적화 검증 중 누락되거나 비어 있는 텍스처가 발견되었습니다: ${texPath}`);
       }
     }
   }

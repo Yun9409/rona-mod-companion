@@ -1015,6 +1015,7 @@ export const App: React.FC = () => {
         cubismCoreMeta={cubismCoreMeta}
         spineRuntimeMeta={spineRuntimeMeta}
         storageSummary={storageSummary}
+        llmRuntime={settings.llmRuntime}
         onClose={() => setAvatarModalOpen(false)}
         onSelectAvatar={handleSelectAvatar}
         onPacksChanged={refreshStorageData}

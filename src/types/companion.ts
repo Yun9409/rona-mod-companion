@@ -148,6 +148,7 @@ export interface Cdi3PackMetadata {
 export interface Live2dQuickAction {
   id: string;
   label: string;
+  originalLabel?: string;
   category: 'expression' | 'motion' | 'prop' | 'outfit' | 'parameter';
   controlType: 'toggle' | 'trigger' | 'slider';
   source: 'vtube' | 'cdi3' | 'expression' | 'manual';
@@ -160,6 +161,15 @@ export interface Live2dQuickAction {
   defaultValue?: number;
   activeValue?: number;
   hotkeyHint?: string;
+}
+
+export interface GimmickKeyTxtEntry {
+  hotkey: string;
+  normalizedHotkey: string;
+  rawKeyToken: string;
+  rawDescription: string;
+  koreanLabel: string;
+  sourceFile?: string;
 }
 
 export interface Live2dPackMetadata {
@@ -179,6 +189,9 @@ export interface Live2dPackMetadata {
   vtsMeta?: VtsPackMetadata;
   cdi3Meta?: Cdi3PackMetadata;
   quickActions?: Live2dQuickAction[];
+  detectedKeyTxtFiles?: string[];
+  keyTxtEntries?: GimmickKeyTxtEntry[];
+  suggestedGimmickLabels?: Record<string, string>;
   warnings: string[];
   fileCount: number;
 }
@@ -242,6 +255,7 @@ export interface AvatarPackRecord {
   live2dMeta?: Live2dPackMetadata;
   moodBindings?: Record<string, Live2dMoodBinding>;
   live2dQuickActions?: Live2dQuickAction[];
+  gimmickDisplayLabels?: Record<string, string>;
   viewerTransform?: AvatarViewerTransform;
   spineMeta?: SpinePackMetadata;
   spineMoodBindings?: Record<string, SpineMoodBinding>;
