@@ -2,6 +2,7 @@ import {
   BUILT_IN_MOODS,
   type CompanionCharacter,
   type CompanionLlmRuntime,
+  type CompanionLorebookEntry,
   type DialogueMessage,
   type MoodKey,
 } from '../types/companion.ts';
@@ -335,11 +336,143 @@ export function parseCompanionResponse(rawOutput: string, allowedMoods?: string[
   };
 }
 
+export const DEFAULT_LOREBOOK_MAX_ENTRIES = 8;
+export const DEFAULT_LOREBOOK_MAX_CHARS = 3200;
+
+export interface SelectLorebookOptions {
+  maxEntries?: number;
+  maxChars?: number;
+}
+
+function matchesAnyLorebookKey(
+  keys: ReadonlyArray<string> | undefined,
+  haystack: string,
+  caseSensitive: boolean
+): boolean {
+  if (!haystack || !Array.isArray(keys) || keys.length === 0) {
+    return false;
+  }
+  for (const rawKey of keys) {
+    if (typeof rawKey !== 'string') continue;
+    const key = rawKey.trim();
+    if (!key) continue;
+    const needle = caseSensitive ? key : key.toLowerCase();
+    if (haystack.includes(needle)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function selectActiveLorebookEntries(
+  entries: ReadonlyArray<CompanionLorebookEntry> | undefined,
+  recentText: string,
+  options?: SelectLorebookOptions
+): CompanionLorebookEntry[] {
+  if (!Array.isArray(entries) || entries.length === 0) {
+    return [];
+  }
+
+  const maxEntries =
+    typeof options?.maxEntries === 'number' && Number.isFinite(options.maxEntries)
+      ? Math.max(0, Math.floor(options.maxEntries))
+      : DEFAULT_LOREBOOK_MAX_ENTRIES;
+  const maxChars =
+    typeof options?.maxChars === 'number' && Number.isFinite(options.maxChars)
+      ? Math.max(0, Math.floor(options.maxChars))
+      : DEFAULT_LOREBOOK_MAX_CHARS;
+
+  if (maxEntries === 0 || maxChars === 0) {
+    return [];
+  }
+
+  const rawText = typeof recentText === 'string' ? recentText : '';
+  const lowerText = rawText.toLowerCase();
+
+  const matched: Array<{ entry: CompanionLorebookEntry; content: string; order: number; index: number }> = [];
+
+  entries.forEach((entry, index) => {
+    if (!entry || entry.enabled === false) return;
+    const content = typeof entry.content === 'string' ? entry.content.trim() : '';
+    if (!content) return;
+
+    const isConstant = entry.constant === true || entry.alwaysActive === true;
+    let isMatched = isConstant;
+
+    if (!isMatched) {
+      const caseSensitive = entry.caseSensitive === true;
+      const haystack = caseSensitive ? rawText : lowerText;
+      const primaryHit = matchesAnyLorebookKey(entry.keys, haystack, caseSensitive);
+      if (primaryHit) {
+        const hasSecondary =
+          entry.selective === true &&
+          Array.isArray(entry.secondaryKeys) &&
+          entry.secondaryKeys.some((k: unknown) => typeof k === 'string' && k.trim().length > 0);
+        isMatched = hasSecondary
+          ? matchesAnyLorebookKey(entry.secondaryKeys, haystack, caseSensitive)
+          : true;
+      }
+    }
+
+    if (isMatched) {
+      const order =
+        typeof entry.insertionOrder === 'number' && Number.isFinite(entry.insertionOrder)
+          ? entry.insertionOrder
+          : 0;
+      matched.push({ entry, content, order, index });
+    }
+  });
+
+  matched.sort((a, b) => b.order - a.order || a.index - b.index);
+
+  const selected: CompanionLorebookEntry[] = [];
+  let totalChars = 0;
+
+  for (const item of matched) {
+    if (selected.length >= maxEntries) break;
+    const remaining = maxChars - totalChars;
+    if (remaining <= 0) break;
+
+    if (item.content.length <= remaining) {
+      selected.push({ ...item.entry, content: item.content });
+      totalChars += item.content.length;
+    } else {
+      const truncated =
+        remaining > 1
+          ? `${item.content.slice(0, remaining - 1).trimEnd()}…`
+          : item.content.slice(0, remaining);
+      if (truncated.length > 0) {
+        selected.push({ ...item.entry, content: truncated });
+        totalChars += truncated.length;
+      }
+      break;
+    }
+  }
+
+  return selected;
+}
+
+function buildRecentLorebookContextText(
+  history: ReadonlyArray<DialogueMessage>,
+  userInput?: string
+): string {
+  const parts = history
+    .slice(-6)
+    .map((msg) => msg.text)
+    .filter((text): text is string => typeof text === 'string' && text.trim().length > 0);
+  if (typeof userInput === 'string' && userInput.trim().length > 0) {
+    parts.push(userInput.trim());
+  }
+  return parts.join('\n');
+}
+
 export function buildCompanionSystemPrompt(params: {
   character: CompanionCharacter;
   availableMoods: string[];
   showInnerThought: boolean;
   memorySnippets?: string[];
+  activeLorebookEntries?: CompanionLorebookEntry[];
+  recentText?: string;
 }): string {
   const moods =
     params.availableMoods.length > 0
@@ -363,6 +496,26 @@ export function buildCompanionSystemPrompt(params: {
   if (params.character.systemPrompt?.trim()) {
     blocks.push(`[추가 지침]\n${params.character.systemPrompt.trim()}`);
   }
+
+  const selectedLorebook = Array.isArray(params.activeLorebookEntries)
+    ? params.activeLorebookEntries.filter(
+        (entry) =>
+          entry &&
+          entry.enabled !== false &&
+          typeof entry.content === 'string' &&
+          entry.content.trim().length > 0
+      )
+    : selectActiveLorebookEntries(params.character.lorebook, params.recentText ?? '');
+
+  if (selectedLorebook.length > 0) {
+    const loreLines = selectedLorebook.map((entry) => {
+      const title = typeof entry.name === 'string' ? entry.name.trim() : '';
+      const body = entry.content.trim();
+      return title ? `- [${title}] ${body}` : `- ${body}`;
+    });
+    blocks.push(`[세계관 및 로어북]\n${loreLines.join('\n')}`);
+  }
+
   if (params.memorySnippets && params.memorySnippets.length > 0) {
     blocks.push(`[참고 기억]\n${params.memorySnippets.map((line) => `- ${line}`).join('\n')}`);
   }
@@ -410,11 +563,18 @@ export async function runCompanionDialogueTurn(
     throw new Error('대화 엔진에 연결할 수 없는 환경입니다.');
   }
 
+  const recentLoreText = buildRecentLorebookContextText(params.history, params.userInput);
+  const activeLorebookEntries = selectActiveLorebookEntries(
+    params.character.lorebook,
+    recentLoreText
+  );
+
   const system = buildCompanionSystemPrompt({
     character: params.character,
     availableMoods: params.availableMoods,
     showInnerThought: params.showInnerThought,
     memorySnippets: params.memorySnippets,
+    activeLorebookEntries,
   });
 
   const recentHistory = params.history.slice(-18).map((msg) => ({
@@ -697,11 +857,18 @@ export async function runIdleOutreachTurn(
     throw new Error('대화 엔진에 연결할 수 없는 환경입니다.');
   }
 
+  const recentLoreText = buildRecentLorebookContextText(params.history);
+  const activeLorebookEntries = selectActiveLorebookEntries(
+    params.character.lorebook,
+    recentLoreText
+  );
+
   const system = buildCompanionSystemPrompt({
     character: params.character,
     availableMoods: params.availableMoods,
     showInnerThought: params.showInnerThought,
     memorySnippets: params.memorySnippets,
+    activeLorebookEntries,
   });
 
   const recentHistory = params.history.slice(-8).map((msg) => ({

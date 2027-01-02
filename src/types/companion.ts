@@ -263,6 +263,20 @@ export interface AvatarPackRecord {
   vrmMoodBindings?: Record<string, VrmMoodBinding>;
 }
 
+export interface CompanionLorebookEntry {
+  id: string;
+  name: string;
+  keys: string[];
+  secondaryKeys?: string[];
+  selective?: boolean;
+  caseSensitive?: boolean;
+  content: string;
+  enabled: boolean;
+  constant?: boolean;
+  alwaysActive?: boolean;
+  insertionOrder?: number;
+}
+
 export interface CompanionCharacter {
   id: string;
   source: 'host' | 'local';
@@ -274,6 +288,8 @@ export interface CompanionCharacter {
   scenario: string;
   firstMessage: string;
   systemPrompt?: string;
+  lorebook?: CompanionLorebookEntry[];
+  alternateGreetings?: string[];
   tags: string[];
   avatarPackId?: string | null;
   portraitBlobKey?: string;

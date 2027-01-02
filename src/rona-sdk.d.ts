@@ -1197,7 +1197,9 @@ export interface RonaWorkshopLorebookEntry {
   keys: string[];
   content: string;
   enabled?: boolean;
+  constant?: boolean;
   alwaysActive?: boolean;
+  caseSensitive?: boolean;
   insertionOrder?: number;
   priority?: number;
   selective?: boolean;
@@ -1471,6 +1473,9 @@ export interface RonaCharacterSummary {
   personality?: string;
   scenario?: string;
   firstMessage?: string;
+  systemPrompt?: string;
+  lorebook?: RonaWorkshopLorebookEntry[];
+  alternateGreetings?: string[];
   avatar?: string;
   tags?: string[];
 }

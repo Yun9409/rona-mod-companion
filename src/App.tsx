@@ -17,6 +17,7 @@ import { ConfirmActionModal } from './components/ConfirmActionModal.tsx';
 import { DialogueInputBar } from './components/DialogueInputBar.tsx';
 import { StageCanvas } from './components/StageCanvas.tsx';
 import { StageSettingsModal } from './components/StageSettingsModal.tsx';
+import { normalizeLorebookEntries } from './services/cardImporter.ts';
 import { getCompanionStorage } from './services/companionStorage.ts';
 import {
   getDesktopOverlayBridge,
@@ -258,6 +259,12 @@ export const App: React.FC = () => {
             // Use summary item
           }
           const now = new Date().toISOString();
+          const lorebook = normalizeLorebookEntries(full.lorebook);
+          const alternateGreetings = Array.isArray(full.alternateGreetings)
+            ? full.alternateGreetings
+                .filter((greeting): greeting is string => typeof greeting === 'string' && greeting.trim().length > 0)
+                .map((greeting) => greeting.trim())
+            : [];
           return {
             id: `host:${full.id}`,
             source: 'host' as const,
@@ -268,6 +275,9 @@ export const App: React.FC = () => {
             personality: full.personality || '',
             scenario: full.scenario || '',
             firstMessage: full.firstMessage || `안녕하세요, ${full.name}입니다.`,
+            systemPrompt: typeof full.systemPrompt === 'string' ? full.systemPrompt : '',
+            lorebook,
+            alternateGreetings,
             tags: Array.isArray(full.tags) ? full.tags : [],
             portraitDataUrl: full.avatar || undefined,
             createdAt: now,

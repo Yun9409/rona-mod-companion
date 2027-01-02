@@ -52,14 +52,24 @@ import {
   resolveCdi3ParameterLabel,
 } from '../src/avatars/vtsPackParser.ts';
 import {
+  buildCompanionSystemPrompt,
   buildIdleOutreachPrompt,
   clampEmotionIntensity,
   evaluateIdleOutreachGuard,
   isWithinQuietHours,
   parseCompanionResponse,
+  runCompanionDialogueTurn,
+  selectActiveLorebookEntries,
   selectOutreachMemorySnippets,
   splitDialogueIntoQueue,
 } from '../src/services/dialogueEngine.ts';
+import {
+  extractPngCardJson,
+  mergeLorebookEntries,
+  normalizeCharacterCardPayload,
+  normalizeLorebookEntries,
+  parseCompanionLorebookJson,
+} from '../src/services/cardImporter.ts';
 import {
   DEFAULT_TOUCH_COOLDOWN_MS,
   ReservedAvatarAdapter,
@@ -579,7 +589,7 @@ test('manifest.json: enforces 6 minimal permissions and excludes models permissi
 
   assert.equal(manifest.schemaVersion, '1.0');
   assert.equal(manifest.id, 'rona-mod-companion');
-  assert.equal(manifest.version, '1.3.9');
+  assert.equal(manifest.version, '1.3.10');
   assert.equal(manifest.entry, 'index.html');
   assert.equal(manifest.mode, 'workspace-tile');
   assert.equal(manifest.repo, 'Yun9409/rona-mod-companion');
@@ -4643,5 +4653,370 @@ test('v1.3.9 regression 4: real model zip verification (A.雪芽2.0.zip & Dua\\d
       normalizeVtsInitialViewerTransform(parsed.metadata.vtsMeta?.initialTransform),
       { scale: 1, offsetX: 0, offsetY: 0 }
     );
+  }
+});
+
+test('v1.3.10 regression 1: Character Card V2/V3 & real PNG cards extract 10 lorebook entries, 3 alternateGreetings, and systemPrompt', () => {
+  // 1) Synthetic Character Card V2 payload with 10 lorebook entries + 3 alternate greetings
+  const syntheticV2 = {
+    spec: 'chara_card_v2',
+    spec_version: '2.0',
+    data: {
+      name: '설아',
+      description: '404 생츄어리의 스트리머 AI',
+      personality: '밝고 장난기 많음',
+      scenario: '옥탑방 스튜디오에서 대화 중',
+      first_mes: '선생님! 드디어 오셨네요!',
+      system_prompt: '항상 설아의 말투를 유지하세요.',
+      alternate_greetings: ['대체 인사 1', '대체 인사 2', '대체 인사 3'],
+      character_book: {
+        name: '404 생츄어리',
+        entries: Array.from({ length: 10 }, (_, idx) => ({
+          id: `lore-${idx + 1}`,
+          name: `로어 항목 ${idx + 1}`,
+          keys: [`키워드${idx + 1}`],
+          content: `세계관 본문 ${idx + 1}`,
+          enabled: true,
+          constant: idx === 0,
+          insertion_order: 100 - idx * 5,
+        })),
+      },
+    },
+  };
+  const normalizedV2 = normalizeCharacterCardPayload(syntheticV2, 'fallback');
+  assert.equal(normalizedV2.name, '설아');
+  assert.equal(normalizedV2.systemPrompt, '항상 설아의 말투를 유지하세요.');
+  assert.equal(normalizedV2.lorebook?.length, 10);
+  assert.equal(normalizedV2.lorebook?.[0]?.constant, true);
+  assert.equal(normalizedV2.lorebook?.[0]?.alwaysActive, true);
+  assert.equal(normalizedV2.lorebook?.[0]?.insertionOrder, 100);
+  assert.deepEqual(normalizedV2.alternateGreetings, ['대체 인사 1', '대체 인사 2', '대체 인사 3']);
+
+  // 2) Object-map character_book.entries with SillyTavern field aliases (key, keysecondary, selective, case_sensitive, disable, priority)
+  const mappedEntries = normalizeLorebookEntries({
+    entries: {
+      '0': {
+        uid: 42,
+        comment: '비밀 규칙',
+        key: '사탕, 간식',
+        keysecondary: ['두아'],
+        selective: true,
+        case_sensitive: true,
+        content: '딸기맛 사탕은 비상 서랍에 있다.',
+        disable: false,
+        priority: 88,
+      },
+      '1': {
+        key: ['비활성'],
+        content: '비활성 항목',
+        disable: true,
+        order: 10,
+      },
+    },
+  });
+  assert.equal(mappedEntries.length, 2);
+  assert.equal(mappedEntries[0].id, '42');
+  assert.equal(mappedEntries[0].name, '비밀 규칙');
+  assert.deepEqual(mappedEntries[0].keys, ['사탕', '간식']);
+  assert.deepEqual(mappedEntries[0].secondaryKeys, ['두아']);
+  assert.equal(mappedEntries[0].selective, true);
+  assert.equal(mappedEntries[0].caseSensitive, true);
+  assert.equal(mappedEntries[0].enabled, true);
+  assert.equal(mappedEntries[0].insertionOrder, 88);
+  assert.equal(mappedEntries[1].enabled, false);
+  assert.equal(mappedEntries[1].insertionOrder, 10);
+
+  // 3) Real PNG character cards when present locally
+  const seolaCardPath = path.resolve(rootDir, '..', '_model_inspect', 'seola_companion_card.png');
+  const duaCardPath = path.resolve(rootDir, '..', '_model_inspect', 'dua_companion_card.png');
+
+  for (const [cardPath, expectedName] of [
+    [seolaCardPath, '설아'],
+    [duaCardPath, '두아'],
+  ]) {
+    if (fs.existsSync(cardPath)) {
+      const bytes = new Uint8Array(fs.readFileSync(cardPath));
+      const rawJson = extractPngCardJson(bytes);
+      assert.ok(rawJson, `${path.basename(cardPath)} must decode embedded V2 JSON`);
+      const imported = normalizeCharacterCardPayload(rawJson, expectedName);
+      assert.equal(imported.name, expectedName);
+      assert.ok((imported.systemPrompt ?? '').length > 0, `${expectedName} must keep systemPrompt`);
+      assert.equal(imported.lorebook?.length, 10, `${expectedName} card must extract all 10 lorebook entries`);
+      assert.equal(imported.alternateGreetings?.length, 3, `${expectedName} card must extract 3 alternate greetings`);
+      assert.equal(imported.lorebook?.[0]?.constant, true);
+      assert.equal(imported.lorebook?.[0]?.alwaysActive, true);
+    }
+  }
+});
+
+test('v1.3.10 regression 2: parseCompanionLorebookJson parses standalone lorebook JSON and merges cleanly', () => {
+  const standaloneJson = JSON.stringify({
+    name: '테스트 단독 로어북',
+    entries: [
+      {
+        id: 'lore-base',
+        name: '기본 세계관',
+        keys: ['아지트'],
+        content: '비밀 아지트 설명',
+        enabled: true,
+        alwaysActive: true,
+        insertionOrder: 100,
+      },
+      {
+        id: 'lore-candy',
+        name: '사탕 규칙',
+        keys: ['사탕', '간식'],
+        content: '딸기 사탕을 좋아한다.',
+        enabled: true,
+        insertion_order: 90,
+      },
+    ],
+  });
+
+  const parsed = parseCompanionLorebookJson(standaloneJson);
+  assert.equal(parsed.length, 2);
+  assert.equal(parsed[0].id, 'lore-base');
+  assert.equal(parsed[0].constant, true);
+  assert.equal(parsed[1].insertionOrder, 90);
+
+  // Invalid JSON throws descriptive error
+  assert.throws(() => parseCompanionLorebookJson('{ invalid json'), /JSON/);
+
+  // Merge updates matching id and appends new entry
+  const merged = mergeLorebookEntries(parsed, [
+    {
+      id: 'lore-candy',
+      name: '사탕 규칙 개정',
+      keys: ['사탕'],
+      content: '딸기 사탕은 하루 두 개까지.',
+      enabled: true,
+      constant: false,
+      alwaysActive: false,
+      insertionOrder: 92,
+    },
+    {
+      id: 'lore-new',
+      name: '신규 설정',
+      keys: ['신규'],
+      content: '새로 추가된 설정',
+      enabled: true,
+      constant: false,
+      alwaysActive: false,
+      insertionOrder: 50,
+    },
+  ]);
+  assert.equal(merged.length, 3);
+  assert.equal(merged.find((e) => e.id === 'lore-candy')?.name, '사탕 규칙 개정');
+  assert.equal(merged.find((e) => e.id === 'lore-new')?.content, '새로 추가된 설정');
+
+  // Real standalone sanctuary404_lorebook.json when present locally
+  const realLorePath = path.resolve(rootDir, '..', '_model_inspect', 'sanctuary404_lorebook.json');
+  if (fs.existsSync(realLorePath)) {
+    const text = fs.readFileSync(realLorePath, 'utf8');
+    const entries = parseCompanionLorebookJson(text);
+    assert.equal(entries.length, 10, 'sanctuary404_lorebook.json must parse all 10 entries');
+    assert.equal(entries[0].id, 'lore-sanctuary-404');
+    assert.equal(entries[0].constant, true);
+    assert.equal(entries[0].alwaysActive, true);
+  }
+});
+
+test('v1.3.10 regression 3: selectActiveLorebookEntries, buildCompanionSystemPrompt, and runCompanionDialogueTurn inject lorebook by priority and bounds', async () => {
+  const entries = [
+    {
+      id: 'lore-low',
+      name: '낮은 우선순위 사탕',
+      keys: ['사탕'],
+      content: '낮은 우선순위 사탕 설명',
+      enabled: true,
+      constant: false,
+      alwaysActive: false,
+      insertionOrder: 40,
+    },
+    {
+      id: 'lore-const',
+      name: '상시 세계관',
+      keys: ['무관한키'],
+      content: '항상 유지되는 핵심 세계관',
+      enabled: true,
+      constant: true,
+      alwaysActive: true,
+      insertionOrder: 100,
+    },
+    {
+      id: 'lore-high',
+      name: '높은 우선순위 사탕',
+      keys: ['Candy'],
+      content: '대소문자 무시 사탕 설명',
+      enabled: true,
+      constant: false,
+      alwaysActive: false,
+      insertionOrder: 90,
+    },
+    {
+      id: 'lore-selective',
+      name: '선택적 로어',
+      keys: ['비밀'],
+      secondaryKeys: ['서랍'],
+      selective: true,
+      content: '비밀과 서랍이 모두 있어야 활성화',
+      enabled: true,
+      constant: false,
+      alwaysActive: false,
+      insertionOrder: 85,
+    },
+    {
+      id: 'lore-case',
+      name: '대소문자 구분 로어',
+      keys: ['RGB'],
+      caseSensitive: true,
+      content: '대문자 RGB만 매칭',
+      enabled: true,
+      constant: false,
+      alwaysActive: false,
+      insertionOrder: 80,
+    },
+    {
+      id: 'lore-disabled',
+      name: '비활성 로어',
+      keys: ['사탕'],
+      content: '비활성이라 주입 금지',
+      enabled: false,
+      constant: true,
+      alwaysActive: true,
+      insertionOrder: 200,
+    },
+  ];
+
+  // 1) No keyword match -> only constant active entry
+  const constantOnly = selectActiveLorebookEntries(entries, '그냥 평범한 인사예요.');
+  assert.deepEqual(
+    constantOnly.map((e) => e.id),
+    ['lore-const']
+  );
+
+  // 2) Keyword match with case-insensitive, selective, and case-sensitive filtering + descending insertionOrder
+  const matched = selectActiveLorebookEntries(
+    entries,
+    '오늘 candy랑 사탕 먹고 비밀 얘기했는데 rgb는 소문자고 서랍도 열었어'
+  );
+  assert.deepEqual(
+    matched.map((e) => e.id),
+    ['lore-const', 'lore-high', 'lore-selective', 'lore-low']
+  );
+
+  // Selective misses when secondary key absent; caseSensitive matches on exact case
+  const selectiveMiss = selectActiveLorebookEntries(entries, '비밀 얘기랑 RGB 조명');
+  assert.deepEqual(
+    selectiveMiss.map((e) => e.id),
+    ['lore-const', 'lore-case']
+  );
+
+  // 3) Bounds: max 8 entries and max 3200 chars total
+  const manyEntries = Array.from({ length: 12 }, (_, idx) => ({
+    id: `bulk-${idx}`,
+    name: `항목 ${idx}`,
+    keys: [],
+    content: '가'.repeat(500),
+    enabled: true,
+    constant: true,
+    alwaysActive: true,
+    insertionOrder: idx,
+  }));
+  const boundedByChars = selectActiveLorebookEntries(manyEntries, '');
+  assert.ok(boundedByChars.length <= 8);
+  const totalChars = boundedByChars.reduce((sum, e) => sum + e.content.length, 0);
+  assert.ok(totalChars <= 3200, `Expected <= 3200 chars, got ${totalChars}`);
+  assert.equal(boundedByChars[0].id, 'bulk-11', 'Highest insertionOrder must be first');
+
+  const shortMany = Array.from({ length: 12 }, (_, idx) => ({
+    id: `short-${idx}`,
+    name: `짧은 ${idx}`,
+    keys: [],
+    content: `짧은 내용 ${idx}`,
+    enabled: true,
+    constant: true,
+    alwaysActive: true,
+    insertionOrder: idx,
+  }));
+  assert.equal(selectActiveLorebookEntries(shortMany, '').length, 8);
+
+  // 4) buildCompanionSystemPrompt injects [세계관 및 로어북] below [추가 지침] in priority order
+  const testChar = {
+    id: 'char-seola',
+    source: 'local',
+    name: '설아',
+    description: '스트리머 동반자',
+    personality: '활발함',
+    scenario: '스튜디오',
+    firstMessage: '안녕!',
+    systemPrompt: '설아 말투 유지',
+    lorebook: entries,
+    tags: [],
+    createdAt: '',
+    updatedAt: '',
+  };
+
+  const prompt = buildCompanionSystemPrompt({
+    character: testChar,
+    availableMoods: ['neutral', 'happy'],
+    showInnerThought: true,
+    memorySnippets: ['선생님과 어제 대화함'],
+    recentText: '사탕이랑 candy 먹고 싶다',
+  });
+
+  const idxSys = prompt.indexOf('[추가 지침]');
+  const idxLore = prompt.indexOf('[세계관 및 로어북]');
+  const idxMem = prompt.indexOf('[참고 기억]');
+  assert.ok(idxSys !== -1 && idxLore > idxSys && idxMem > idxLore);
+  assert.ok(prompt.includes('항상 유지되는 핵심 세계관'));
+  assert.ok(prompt.includes('대소문자 무시 사탕 설명'));
+  assert.ok(prompt.includes('낮은 우선순위 사탕 설명'));
+  assert.equal(prompt.includes('비활성이라 주입 금지'), false);
+  assert.ok(
+    prompt.indexOf('항상 유지되는 핵심 세계관') < prompt.indexOf('대소문자 무시 사탕 설명') &&
+      prompt.indexOf('대소문자 무시 사탕 설명') < prompt.indexOf('낮은 우선순위 사탕 설명')
+  );
+
+  // 5) runCompanionDialogueTurn inspects up to last 6 history messages + userInput
+  let capturedSystem = '';
+  const prevWindow = globalThis.window;
+  globalThis.window = {
+    rona: {
+      llm: {
+        async chat(req) {
+          capturedSystem = req.system || '';
+          return { text: '{"mood":"happy","text":"좋아요!"}', model: 'mock', runtime: 'llama' };
+        },
+      },
+    },
+  };
+  try {
+    const history = [
+      { id: 'm1', role: 'user', text: 'RGB 키워드는 7번째 이전 메시지', mood: 'neutral', createdAt: '' },
+      { id: 'm2', role: 'assistant', text: '알겠어요', mood: 'neutral', createdAt: '' },
+      { id: 'm3', role: 'user', text: '최근 6개 안에 있는 사탕 이야기', mood: 'neutral', createdAt: '' },
+      { id: 'm4', role: 'assistant', text: '네', mood: 'neutral', createdAt: '' },
+      { id: 'm5', role: 'user', text: '둘째', mood: 'neutral', createdAt: '' },
+      { id: 'm6', role: 'assistant', text: '셋째', mood: 'neutral', createdAt: '' },
+      { id: 'm7', role: 'user', text: '넷째', mood: 'neutral', createdAt: '' },
+    ];
+    await runCompanionDialogueTurn({
+      character: testChar,
+      history,
+      userInput: '지금 뭐해?',
+      availableMoods: ['neutral', 'happy'],
+      showInnerThought: false,
+      runtime: 'auto',
+      temperature: 0.7,
+      maxTokens: 200,
+      useStreaming: false,
+    });
+    assert.ok(capturedSystem.includes('[세계관 및 로어북]'));
+    assert.ok(capturedSystem.includes('항상 유지되는 핵심 세계관'));
+    assert.ok(capturedSystem.includes('낮은 우선순위 사탕 설명'));
+    assert.equal(capturedSystem.includes('대문자 RGB만 매칭'), false);
+  } finally {
+    globalThis.window = prevWindow;
   }
 });

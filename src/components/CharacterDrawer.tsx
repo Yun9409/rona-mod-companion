@@ -1,5 +1,6 @@
 import React, { useCallback, useRef, useState } from 'react';
 import {
+  BookOpen,
   Check,
   Edit3,
   FileUp,
@@ -10,9 +11,17 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { importCharacterCardFile } from '../services/cardImporter.ts';
+import {
+  importCharacterCardFile,
+  mergeLorebookEntries,
+  parseCompanionLorebookJson,
+} from '../services/cardImporter.ts';
 import { getCompanionStorage } from '../services/companionStorage.ts';
-import type { AvatarPackRecord, CompanionCharacter } from '../types/companion.ts';
+import type {
+  AvatarPackRecord,
+  CompanionCharacter,
+  CompanionLorebookEntry,
+} from '../types/companion.ts';
 
 export interface CharacterDrawerProps {
   open: boolean;
@@ -44,6 +53,8 @@ interface CharacterFormDraft {
   scenario: string;
   firstMessage: string;
   systemPrompt: string;
+  lorebook: CompanionLorebookEntry[];
+  alternateGreetings: string[];
   avatarPackId: string;
 }
 
@@ -56,6 +67,8 @@ function emptyDraft(): CharacterFormDraft {
     scenario: '',
     firstMessage: '안녕하세요! 오늘 어떤 이야기를 나눠볼까요?',
     systemPrompt: '',
+    lorebook: [],
+    alternateGreetings: [],
     avatarPackId: '',
   };
 }
@@ -77,14 +90,18 @@ export const CharacterDrawer: React.FC<CharacterDrawerProps> = ({
 }) => {
   const storage = getCompanionStorage();
   const cardInputRef = useRef<HTMLInputElement | null>(null);
+  const lorebookInputRef = useRef<HTMLInputElement | null>(null);
 
   const [showEditor, setShowEditor] = useState(false);
   const [draft, setDraft] = useState<CharacterFormDraft>(emptyDraft);
+  const [lorebookImportMode, setLorebookImportMode] = useState<'merge' | 'replace'>('merge');
   const [refreshingHost, setRefreshingHost] = useState(false);
   const [importingCard, setImportingCard] = useState(false);
+  const [importingLorebook, setImportingLorebook] = useState(false);
 
   const handleOpenNew = () => {
     setDraft(emptyDraft());
+    setLorebookImportMode('merge');
     setShowEditor(true);
   };
 
@@ -98,10 +115,48 @@ export const CharacterDrawer: React.FC<CharacterDrawerProps> = ({
       scenario: char.scenario,
       firstMessage: char.firstMessage,
       systemPrompt: char.systemPrompt || '',
+      lorebook: Array.isArray(char.lorebook) ? char.lorebook.map((entry) => ({ ...entry })) : [],
+      alternateGreetings: Array.isArray(char.alternateGreetings) ? [...char.alternateGreetings] : [],
       avatarPackId: avatarByCharacterId[char.id] || char.avatarPackId || '',
     });
+    setLorebookImportMode('merge');
     setShowEditor(true);
   };
+
+  const handleImportLorebookJson = useCallback(
+    async (e: React.ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      e.target.value = '';
+      if (!file) return;
+      setImportingLorebook(true);
+      try {
+        const text = await file.text();
+        const parsed = parseCompanionLorebookJson(text);
+        if (parsed.length === 0) {
+          onToast('가져올 수 있는 로어북 항목이 없습니다.', 'warning');
+          return;
+        }
+        const hasExisting = draft.lorebook.length > 0;
+        const nextLorebook =
+          hasExisting && lorebookImportMode === 'merge'
+            ? mergeLorebookEntries(draft.lorebook, parsed)
+            : parsed;
+        setDraft((prev) => ({ ...prev, lorebook: nextLorebook }));
+        if (hasExisting && lorebookImportMode === 'merge') {
+          onToast(`로어북 ${parsed.length}개를 병합했습니다. (총 ${nextLorebook.length}개)`, 'success');
+        } else if (hasExisting) {
+          onToast(`로어북을 ${parsed.length}개 항목으로 교체했습니다.`, 'success');
+        } else {
+          onToast(`로어북 ${parsed.length}개를 불러왔습니다.`, 'success');
+        }
+      } catch (err) {
+        onToast(err instanceof Error ? err.message : '로어북 JSON을 가져오지 못했습니다.', 'error');
+      } finally {
+        setImportingLorebook(false);
+      }
+    },
+    [draft.lorebook, lorebookImportMode, onToast]
+  );
 
   const handleSaveDraft = useCallback(async () => {
     const trimmedName = draft.name.trim();
@@ -123,6 +178,11 @@ export const CharacterDrawer: React.FC<CharacterDrawerProps> = ({
       scenario: draft.scenario.trim(),
       firstMessage: draft.firstMessage.trim() || `안녕하세요, ${trimmedName}입니다.`,
       systemPrompt: draft.systemPrompt.trim(),
+      lorebook: draft.lorebook.length > 0 ? draft.lorebook : [],
+      alternateGreetings:
+        draft.alternateGreetings.length > 0
+          ? draft.alternateGreetings
+          : existing?.alternateGreetings ?? [],
       tags: existing?.tags ?? [],
       avatarPackId: draft.avatarPackId || null,
       portraitBlobKey: existing?.portraitBlobKey,
@@ -184,7 +244,13 @@ export const CharacterDrawer: React.FC<CharacterDrawerProps> = ({
         await storage.saveLocalCharacter(record);
         await onLocalCharactersChanged();
         onSelectCharacter(record);
-        onToast(`'${record.name}' 캐릭터 카드를 가져왔습니다.`, 'success');
+        const loreCount = record.lorebook?.length ?? 0;
+        onToast(
+          loreCount > 0
+            ? `'${record.name}' 캐릭터 카드를 가져왔습니다. (로어북 ${loreCount}개 포함)`
+            : `'${record.name}' 캐릭터 카드를 가져왔습니다.`,
+          'success'
+        );
       } catch (err) {
         onToast(err instanceof Error ? err.message : '캐릭터 카드를 가져오지 못했습니다.', 'error');
       } finally {
@@ -211,6 +277,13 @@ export const CharacterDrawer: React.FC<CharacterDrawerProps> = ({
           accept=".png,.json,image/png,application/json"
           className="hidden"
           onChange={handleImportCard}
+        />
+        <input
+          ref={lorebookInputRef}
+          type="file"
+          accept=".json,application/json"
+          className="hidden"
+          onChange={handleImportLorebookJson}
         />
 
         {/* Header */}
@@ -374,6 +447,105 @@ export const CharacterDrawer: React.FC<CharacterDrawerProps> = ({
                 />
               </label>
 
+              {/* Lorebook JSON Management */}
+              <div
+                data-editor-lorebook-section="true"
+                className="kora-glass-tile flex flex-col gap-2.5 rounded-xl p-3"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <BookOpen
+                      className="h-4 w-4 shrink-0"
+                      style={{ color: 'var(--rona-accent-text, var(--kora-accent-text))' }}
+                    />
+                    <span
+                      className="truncate text-xs font-semibold"
+                      style={{ color: 'var(--rona-text-secondary, var(--kora-text-secondary))' }}
+                    >
+                      세계관 로어북
+                    </span>
+                  </div>
+                  <span
+                    data-editor-lorebook-count="true"
+                    className="inline-flex shrink-0 items-center whitespace-nowrap rounded-lg px-2 py-0.5 text-xs font-semibold tabular-nums"
+                    style={
+                      draft.lorebook.length > 0
+                        ? {
+                            backgroundColor: 'var(--rona-tonal-bg, var(--kora-tonal-bg))',
+                            color: 'var(--rona-tonal-text, var(--kora-tonal-text))',
+                            border: '1px solid var(--rona-accent-border, var(--kora-accent-border))',
+                          }
+                        : {
+                            backgroundColor: 'var(--rona-surface-1, var(--kora-surface-1))',
+                            color: 'var(--rona-text-muted, var(--kora-text-muted))',
+                            border: '1px solid var(--rona-border, var(--kora-border))',
+                          }
+                    }
+                  >
+                    {draft.lorebook.length > 0 ? `로어북 ${draft.lorebook.length}개` : '미등록'}
+                  </span>
+                </div>
+
+                {draft.lorebook.length > 0 ? (
+                  <p
+                    className="truncate text-xs tabular-nums"
+                    style={{ color: 'var(--rona-text-muted, var(--kora-text-muted))' }}
+                  >
+                    {(() => {
+                      const constantCount = draft.lorebook.filter(
+                        (entry) => entry.enabled !== false && (entry.constant === true || entry.alwaysActive === true)
+                      ).length;
+                      const keywordCount = draft.lorebook.filter(
+                        (entry) => entry.enabled !== false && entry.constant !== true && entry.alwaysActive !== true
+                      ).length;
+                      return `상시 활성 ${constantCount}개 · 키워드 ${keywordCount}개`;
+                    })()}
+                  </p>
+                ) : (
+                  <p
+                    className="text-xs"
+                    style={{ color: 'var(--rona-text-muted, var(--kora-text-muted))' }}
+                  >
+                    단독 로어북 JSON 파일을 불러와 대화 프롬프트에 자동 반영할 수 있습니다.
+                  </p>
+                )}
+
+                {draft.lorebook.length > 0 && (
+                  <div className="grid grid-cols-2 gap-2" role="group" aria-label="로어북 가져오기 방식">
+                    <button
+                      type="button"
+                      onClick={() => setLorebookImportMode('merge')}
+                      aria-pressed={lorebookImportMode === 'merge'}
+                      className={`inline-flex items-center justify-center rounded-xl px-3 text-xs whitespace-nowrap ${
+                        lorebookImportMode === 'merge' ? 'kora-btn-tonal' : 'kora-btn-glass'
+                      }`}
+                    >
+                      기존에 병합
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setLorebookImportMode('replace')}
+                      aria-pressed={lorebookImportMode === 'replace'}
+                      className={`inline-flex items-center justify-center rounded-xl px-3 text-xs whitespace-nowrap ${
+                        lorebookImportMode === 'replace' ? 'kora-btn-tonal' : 'kora-btn-glass'
+                      }`}
+                    >
+                      전체 교체
+                    </button>
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  disabled={importingLorebook}
+                  onClick={() => lorebookInputRef.current?.click()}
+                  className="kora-btn-tonal inline-flex w-full items-center justify-center gap-1.5 rounded-xl px-3 text-[13px] whitespace-nowrap"
+                >
+                  <FileUp className="h-4 w-4 shrink-0" />
+                  {importingLorebook ? '불러오는 중...' : '로어북 JSON 가져오기'}
+                </button>
+              </div>
+
               <div className="grid grid-cols-2 gap-2 pt-1">
                 <button
                   type="button"
@@ -425,9 +597,25 @@ export const CharacterDrawer: React.FC<CharacterDrawerProps> = ({
                             )}
                           </div>
                           <div className="min-w-0 flex-1">
-                            <p className="truncate text-[14px] font-bold" style={{ color: 'var(--kora-text)' }}>
-                              {char.name}
-                            </p>
+                            <div className="flex items-center justify-between gap-2">
+                              <p className="truncate text-[14px] font-bold" style={{ color: 'var(--kora-text)' }}>
+                                {char.name}
+                              </p>
+                              {(char.lorebook?.length ?? 0) > 0 && (
+                                <span
+                                  data-lorebook-badge="true"
+                                  className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2 py-0.5 text-xs font-semibold tabular-nums"
+                                  style={{
+                                    backgroundColor: 'var(--rona-tonal-bg, var(--kora-tonal-bg))',
+                                    color: 'var(--rona-tonal-text, var(--kora-tonal-text))',
+                                    border: '1px solid var(--rona-accent-border, var(--kora-accent-border))',
+                                  }}
+                                >
+                                  <BookOpen className="h-3.5 w-3.5 shrink-0" />
+                                  로어북 {char.lorebook!.length}개
+                                </span>
+                              )}
+                            </div>
                             {char.subtitle && (
                               <p className="truncate text-xs" style={{ color: 'var(--kora-text-muted)' }}>
                                 {char.subtitle}
@@ -548,9 +736,25 @@ export const CharacterDrawer: React.FC<CharacterDrawerProps> = ({
                             )}
                           </div>
                           <div className="min-w-0 flex-1">
-                            <p className="truncate text-[14px] font-bold" style={{ color: 'var(--kora-text)' }}>
-                              {char.name}
-                            </p>
+                            <div className="flex items-center justify-between gap-2">
+                              <p className="truncate text-[14px] font-bold" style={{ color: 'var(--kora-text)' }}>
+                                {char.name}
+                              </p>
+                              {(char.lorebook?.length ?? 0) > 0 && (
+                                <span
+                                  data-lorebook-badge="true"
+                                  className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2 py-0.5 text-xs font-semibold tabular-nums"
+                                  style={{
+                                    backgroundColor: 'var(--rona-tonal-bg, var(--kora-tonal-bg))',
+                                    color: 'var(--rona-tonal-text, var(--kora-tonal-text))',
+                                    border: '1px solid var(--rona-accent-border, var(--kora-accent-border))',
+                                  }}
+                                >
+                                  <BookOpen className="h-3.5 w-3.5 shrink-0" />
+                                  로어북 {char.lorebook!.length}개
+                                </span>
+                              )}
+                            </div>
                             {char.subtitle && (
                               <p className="truncate text-xs" style={{ color: 'var(--kora-text-muted)' }}>
                                 {char.subtitle}
